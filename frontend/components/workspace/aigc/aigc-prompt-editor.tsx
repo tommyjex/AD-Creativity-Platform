@@ -1025,7 +1025,7 @@ function promptOptimizationTargets(
     }));
 }
 
-function buildPromptOptimizationRequest(
+export function buildPromptOptimizationRequest(
   definition: AigcPipelineDefinitionV2,
   target: AigcV2Node,
   text: string,
@@ -1055,15 +1055,17 @@ function buildPromptOptimizationRequest(
       target_type: "llm"
     };
   }
-  if (target.type === "text_to_image") {
+  if (target.type === "text_to_image" ||
+      (target.type === "image_to_image" && target.config.operation === "text_to_image")) {
     return {
       ...common,
       reference_instructions: referenceInstructions,
       target_config: {
         aspect_ratio: target.config.aspect_ratio,
         model: target.config.model,
+        ...(target.config.generation_mode === "rgba" ? { generation_mode: "rgba" as const } : {}),
         reference_image_count: 0,
-        size: target.config.size
+        size: target.config.size === "auto" ? "2K" : target.config.size
       },
       target_type: "text_to_image"
     };
@@ -1090,6 +1092,7 @@ function buildPromptOptimizationRequest(
         aspect_ratio: target.config.aspect_ratio,
         model: target.config.model,
         operation: target.config.operation ?? "image_to_image",
+        ...(target.config.generation_mode === "rgba" ? { generation_mode: "rgba" as const } : {}),
         reference_image_count: definition.edges.filter(
           (edge) =>
             edge.targetNodeId === target.id && edge.targetHandle === "image"

@@ -19,8 +19,24 @@ export const SEEDANCE_CAPABILITIES = {
     maxReferenceVideos: 10,
     maxReferenceAudios: 10,
     maxInputDurationSeconds: 30,
+    supportsAudioOnlyReference: true,
+    minimumVideoInputDurationSeconds: 2,
+    minimumEditingVideoInputDurationSeconds: 4,
     promptLanguages: ["中", "英", "西", "印尼", "葡", "日", "马来", "泰", "阿", "越", "韩"],
     resolutions: ["480p", "720p", "1080p"],
+    duration: { minimum: 4, maximum: 30 }
+  },
+  "doubao-seedance-2-5-flash-261115": {
+    displayName: "Seedance 2.5 Flash",
+    maxReferenceImages: 10,
+    maxReferenceVideos: 5,
+    maxReferenceAudios: 5,
+    maxInputDurationSeconds: 30,
+    supportsAudioOnlyReference: true,
+    minimumVideoInputDurationSeconds: 2,
+    minimumEditingVideoInputDurationSeconds: 4,
+    promptLanguages: ["中", "英", "西", "印尼", "葡", "日", "马来", "泰", "阿", "越", "韩"],
+    resolutions: ["480p", "720p"],
     duration: { minimum: 4, maximum: 30 }
   },
   "doubao-seedance-2-0-260128": {
@@ -29,6 +45,9 @@ export const SEEDANCE_CAPABILITIES = {
     maxReferenceVideos: 3,
     maxReferenceAudios: 3,
     maxInputDurationSeconds: 15,
+    supportsAudioOnlyReference: false,
+    minimumVideoInputDurationSeconds: 2,
+    minimumEditingVideoInputDurationSeconds: 2,
     promptLanguages: ["中", "英", "西", "印尼", "葡", "日"],
     resolutions: ["480p", "720p", "1080p", "4k"],
     duration: { minimum: 4, maximum: 15 }
@@ -39,6 +58,9 @@ export const SEEDANCE_CAPABILITIES = {
     maxReferenceVideos: 3,
     maxReferenceAudios: 3,
     maxInputDurationSeconds: 15,
+    supportsAudioOnlyReference: false,
+    minimumVideoInputDurationSeconds: 2,
+    minimumEditingVideoInputDurationSeconds: 2,
     promptLanguages: ["中", "英", "西", "印尼", "葡", "日"],
     resolutions: ["480p", "720p"],
     duration: { minimum: 4, maximum: 15 }
@@ -49,6 +71,9 @@ export const SEEDANCE_CAPABILITIES = {
     maxReferenceVideos: 3,
     maxReferenceAudios: 3,
     maxInputDurationSeconds: 15,
+    supportsAudioOnlyReference: false,
+    minimumVideoInputDurationSeconds: 2,
+    minimumEditingVideoInputDurationSeconds: 2,
     promptLanguages: ["中", "英", "西", "印尼", "葡", "日"],
     resolutions: ["480p", "720p"],
     duration: { minimum: 4, maximum: 15 }
@@ -61,6 +86,9 @@ export const SEEDANCE_CAPABILITIES = {
     maxReferenceVideos: number;
     maxReferenceAudios: number;
     maxInputDurationSeconds: number;
+    supportsAudioOnlyReference: boolean;
+    minimumVideoInputDurationSeconds: number;
+    minimumEditingVideoInputDurationSeconds: number;
     promptLanguages: readonly string[];
     resolutions: readonly SeedanceResolution[];
     duration: { minimum: number; maximum: number };
@@ -81,17 +109,21 @@ export const SEEDANCE_DEFAULT_GENERATE_AUDIO = true;
 export const SEEDANCE_DEFAULT_TASK_TYPE: SeedanceTaskType = "generate";
 
 export function seedanceInputDurationLimit(model: SeedanceModel): number {
-  return model === SEEDANCE_DEFAULT_MODEL ? 30 : 15;
+  return SEEDANCE_CAPABILITIES[model].maxInputDurationSeconds;
+}
+
+export function seedanceSupportsAudioOnlyReference(model: SeedanceModel): boolean {
+  return SEEDANCE_CAPABILITIES[model].supportsAudioOnlyReference;
 }
 
 export function seedanceVideoInputMinimum(
   model: SeedanceModel,
   taskType: SeedanceTaskType
 ): number {
-  return model === SEEDANCE_DEFAULT_MODEL &&
-    (taskType === "edit" || taskType === "extend")
-    ? 4
-    : 2;
+  const capabilities = SEEDANCE_CAPABILITIES[model];
+  return taskType === "edit"
+    ? capabilities.minimumEditingVideoInputDurationSeconds
+    : capabilities.minimumVideoInputDurationSeconds;
 }
 
 export function isSeedanceDurationValid(

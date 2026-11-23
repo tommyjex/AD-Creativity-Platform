@@ -39,6 +39,8 @@ import {
 } from "@/components/ui/dialog";
 import { apiClient } from "@/lib/api-client";
 import {
+  aigcImageTransparencyWarning,
+  isAigcRgbaImageAsset,
   getAigcAudioDownload,
   getAigcImageDownload,
   getAigcVideoDownload
@@ -109,10 +111,6 @@ import { cn } from "@/lib/utils";
 
 interface AigcFlowNodeData extends Record<string, unknown> {
   node: AigcV2Node;
-}
-
-function debugTimestamp() {
-  return Date.now();
 }
 
 export type AigcFlowNode = Node<
@@ -379,63 +377,6 @@ function AigcFlowNodeComponent({
         }
       : null;
 
-  // #region debug-point A-D:image-node-selection
-  const debugDisplayAssetId = displayAsset?.asset_id;
-  const debugDisplayAssetAvailable = displayAsset?.available;
-  const debugDisplayAssetDownloadUrl = displayAsset?.download_url;
-  const debugInputAssetId = inputAsset?.id;
-  const debugInputAssetUrl = inputAsset?.url;
-  useEffect(() => {
-    if (data.node.type !== "image") return;
-    fetch("http://127.0.0.1:7777/event", {
-      body: JSON.stringify({
-        data: {
-          currentModalityMode,
-          displayAsset: debugDisplayAssetId
-            ? {
-                assetId: debugDisplayAssetId,
-                available: debugDisplayAssetAvailable,
-                downloadUrl: debugDisplayAssetDownloadUrl
-              }
-            : null,
-          inputAsset: debugInputAssetId
-            ? { id: debugInputAssetId, url: debugInputAssetUrl }
-            : null,
-          inputAssetId,
-          inputQueryStatus: inputAssetQuery.status,
-          mediaUrl: media?.url ?? null,
-          modalityMode,
-          runId: runDetail?.run.id ?? null,
-          runStatus: runDetail?.run.status ?? null
-        },
-        hypothesisId: "A-D",
-        location: "aigc-flow-node.tsx:AigcFlowNodeComponent",
-        msg: "[DEBUG] Image node selected preview source",
-        runId: "post-fix",
-        sessionId: "aigc-image-preview-broken",
-        traceId: data.node.id,
-        ts: debugTimestamp()
-      }),
-      method: "POST"
-    }).catch(() => {});
-  }, [
-    currentModalityMode,
-    data.node.id,
-    data.node.type,
-    debugDisplayAssetAvailable,
-    debugDisplayAssetDownloadUrl,
-    debugDisplayAssetId,
-    debugInputAssetId,
-    debugInputAssetUrl,
-    inputAssetId,
-    inputAssetQuery.status,
-    media?.url,
-    modalityMode,
-    runDetail?.run.id,
-    runDetail?.run.status
-  ]);
-  // #endregion
-
   return (
     <>
       <div
@@ -649,6 +590,8 @@ function AigcFlowNodeComponent({
             data.node.type === "image" &&
             imageBboxBinding?.state === "valid"
           }
+          rgba={isAigcRgbaImageAsset(displayAsset?.metadata ?? inputAsset?.metadata)}
+          transparencyWarning={aigcImageTransparencyWarning(displayAsset?.metadata ?? inputAsset?.metadata)}
           url={media.url}
         />
       ) : data.node.type === "layer_canvas" ? (
@@ -688,6 +631,11 @@ function AigcFlowNodeComponent({
               edges={edges}
               node={data.node}
             />
+          ) : null}
+          {generatedAsset && aigcImageTransparencyWarning(generatedAsset.metadata) ? (
+            <p className="mb-1 text-[10px] leading-4 text-muted-foreground" role="status">
+              {aigcImageTransparencyWarning(generatedAsset.metadata)}
+            </p>
           ) : null}
           {data.node.type === "video_enhancement" ? (
             <VideoEnhancementCostBadges node={data.node} />
@@ -1428,15 +1376,25 @@ function VideoGenerationSummary({
   );
 }
 
-function NodeImageMedia({
+export const AIGC_RGBA_PREVIEW_STYLE = {
+  backgroundColor: "#202226",
+  backgroundImage: "conic-gradient(#2b2f34 25%, transparent 0 50%, #2b2f34 0 75%, transparent 0)",
+  backgroundSize: "16px 16px"
+} as const;
+
+export function NodeImageMedia({
   alt,
   emptyText,
   hasBbox,
+  rgba = false,
+  transparencyWarning = null,
   url
 }: {
   alt: string;
   emptyText: string;
   hasBbox: boolean;
+  rgba?: boolean;
+  transparencyWarning?: string | null;
   url: string | null;
 }) {
   const [dimensions, setDimensions] = useState<{
@@ -1460,6 +1418,8 @@ function NodeImageMedia({
       <div
         className="min-h-0 min-w-0 flex-1 overflow-hidden bg-card p-1.5"
         data-testid="aigc-image-preview"
+        data-generation-mode={rgba ? "rgba" : "basic"}
+        style={rgba ? AIGC_RGBA_PREVIEW_STYLE : undefined}
       >
         {availableUrl ? (
           <div
@@ -1484,27 +1444,6 @@ function NodeImageMedia({
               draggable={false}
               onLoad={(event) => {
                 const image = event.currentTarget;
-                // #region debug-point B-C:image-load
-                fetch("http://127.0.0.1:7777/event", {
-                  body: JSON.stringify({
-                    data: {
-                      alt,
-                      currentSrc: image.currentSrc,
-                      naturalHeight: image.naturalHeight,
-                      naturalWidth: image.naturalWidth,
-                      url: availableUrl
-                    },
-                    hypothesisId: "B-C",
-                    location: "aigc-flow-node.tsx:NodeImageMedia:onLoad",
-                    msg: "[DEBUG] Image preview loaded",
-                    runId: "post-fix",
-                    sessionId: "aigc-image-preview-broken",
-                    traceId: alt,
-                    ts: Date.now()
-                  }),
-                  method: "POST"
-                }).catch(() => {});
-                // #endregion
                 if (image.naturalWidth > 0 && image.naturalHeight > 0) {
                   setDimensions({
                     height: image.naturalHeight,
@@ -1513,27 +1452,7 @@ function NodeImageMedia({
                   });
                 }
               }}
-              onError={(event) => {
-                const image = event.currentTarget;
-                // #region debug-point A-D:image-error
-                fetch("http://127.0.0.1:7777/event", {
-                  body: JSON.stringify({
-                    data: {
-                      alt,
-                      currentSrc: image.currentSrc,
-                      url: availableUrl
-                    },
-                    hypothesisId: "A-D",
-                    location: "aigc-flow-node.tsx:NodeImageMedia:onError",
-                    msg: "[DEBUG] Image preview failed",
-                    runId: "post-fix",
-                    sessionId: "aigc-image-preview-broken",
-                    traceId: alt,
-                    ts: Date.now()
-                  }),
-                  method: "POST"
-                }).catch(() => {});
-                // #endregion
+              onError={() => {
                 setFailedUrl(availableUrl);
                 setPreviewOpen(false);
               }}
@@ -1556,6 +1475,11 @@ function NodeImageMedia({
           </div>
         )}
       </div>
+      {transparencyWarning ? (
+        <p className="px-2 py-1 text-[10px] leading-4 text-muted-foreground" role="status">
+          {transparencyWarning}
+        </p>
+      ) : null}
       <Dialog onOpenChange={setPreviewOpen} open={previewOpen}>
         <DialogContent className="grid h-[92dvh] w-[96vw] max-w-[96vw] grid-rows-[auto_minmax(0,1fr)] overflow-hidden border-slate-700 bg-slate-950 p-0 text-white sm:rounded-xl">
           <DialogHeader className="border-b border-white/10 px-5 py-4 pr-14">
@@ -1565,7 +1489,7 @@ function NodeImageMedia({
               {resolution ? ` · ${resolution}` : ""}
             </DialogDescription>
           </DialogHeader>
-          <div className="grid h-full min-h-0 w-full place-items-center overflow-hidden p-4">
+          <div className="grid h-full min-h-0 w-full place-items-center overflow-hidden p-4" style={rgba ? AIGC_RGBA_PREVIEW_STYLE : undefined}>
             {availableUrl ? (
               /* Signed asset URLs must be passed through without image optimization. */
               /* eslint-disable-next-line @next/next/no-img-element */
@@ -1841,7 +1765,11 @@ function nodeSummary(node: AigcV2Node): string {
   }
   if (node.type === "layer_composite") return "替换指定图层并合成图片";
   if (node.type === "image_to_image") {
-    return `${seedreamImageTitle(node)} · ${node.config.model} · ${node.config.size}`;
+    const operation = seedreamImageOperation(node);
+    const mode = operation === "text_to_image" || operation === "image_to_image"
+      ? ` · ${node.config.generation_mode === "rgba" ? "RGBA 生图" : "基础生图"}`
+      : "";
+    return `${seedreamImageTitle(node)}${mode} · ${node.config.model} · ${node.config.size}`;
   }
   return `${node.config.model} · ${node.config.aspect_ratio} · ${node.config.size}`;
 }

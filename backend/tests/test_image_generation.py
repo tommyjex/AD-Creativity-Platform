@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from byteplussdkarkruntime._types import NOT_GIVEN
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import inspect, text
@@ -99,13 +100,13 @@ def _settings() -> Settings:
     [
         (ImageGenerationOperation.TEXT_TO_IMAGE, None, []),
         (
-            ImageGenerationOperation.TEXT_TO_IMAGE,
-            None,
-        ["https://assets.example.com/reference.png"],
+        ImageGenerationOperation.IMAGE_TO_IMAGE,
+        "https://assets.example.com/reference.png",
+        [],
     ),
     (
-        ImageGenerationOperation.TEXT_TO_IMAGE,
-        None,
+        ImageGenerationOperation.IMAGE_TO_IMAGE,
+        "https://assets.example.com/reference-0.png",
         [
             "https://assets.example.com/reference-1.png",
             "https://assets.example.com/reference-2.png",
@@ -169,7 +170,7 @@ def test_byteplus_project_image_request_uses_fixed_single_image_parameters(
                 )
             }
             if source_url or reference_urls
-            else {}
+            else {"image": NOT_GIVEN}
         ),
     }
     assert "sequential_image_generation" not in call
@@ -346,10 +347,10 @@ def test_reference_guided_generation_freezes_snapshot_deduplicates_and_sets_meta
     asyncio.run(background_task_runner.run_pending())
 
     request = adapter.project_image_requests[0]
-    assert request.operation == ImageGenerationOperation.TEXT_TO_IMAGE
-    assert request.source_image_url is None
-    assert len(request.reference_image_urls) == 1
-    assert "X-Tos-Signature=test" in request.reference_image_urls[0]
+    assert request.operation == ImageGenerationOperation.IMAGE_TO_IMAGE
+    assert request.source_image_url is not None
+    assert request.reference_image_urls == []
+    assert "X-Tos-Signature=test" in request.source_image_url
     asset = repository.get_asset(
         repository.get_task(first.json()["id"]).output_asset_ids[0]
     )

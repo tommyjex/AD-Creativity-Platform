@@ -5,6 +5,7 @@ from typing import Literal, TypeAlias
 
 SeedanceModel: TypeAlias = Literal[
     "doubao-seedance-2-5-260628",
+    "doubao-seedance-2-5-flash-261115",
     "doubao-seedance-2-0-260128",
     "doubao-seedance-2-0-fast-260128",
     "doubao-seedance-2-0-mini-260615",
@@ -29,6 +30,7 @@ SeedanceTaskType: TypeAlias = Literal["generate", "edit", "extend"]
 
 SEEDANCE_MODELS: tuple[SeedanceModel, ...] = (
     "doubao-seedance-2-5-260628",
+    "doubao-seedance-2-5-flash-261115",
     "doubao-seedance-2-0-260128",
     "doubao-seedance-2-0-fast-260128",
     "doubao-seedance-2-0-mini-260615",
@@ -57,6 +59,9 @@ class SeedanceCapabilities:
     max_reference_videos: int
     max_reference_audios: int
     max_input_duration_seconds: int
+    supports_audio_only_reference: bool
+    minimum_video_input_duration_seconds: int
+    minimum_editing_video_input_duration_seconds: int
     prompt_languages: tuple[str, ...]
     resolutions: tuple[SeedanceResolution, ...]
     minimum_duration_seconds: int
@@ -70,6 +75,9 @@ SEEDANCE_CAPABILITIES: dict[SeedanceModel, SeedanceCapabilities] = {
         max_reference_videos=10,
         max_reference_audios=10,
         max_input_duration_seconds=30,
+        supports_audio_only_reference=True,
+        minimum_video_input_duration_seconds=2,
+        minimum_editing_video_input_duration_seconds=4,
         prompt_languages=(
             "zh",
             "en",
@@ -87,12 +95,31 @@ SEEDANCE_CAPABILITIES: dict[SeedanceModel, SeedanceCapabilities] = {
         minimum_duration_seconds=4,
         maximum_duration_seconds=30,
     ),
+    "doubao-seedance-2-5-flash-261115": SeedanceCapabilities(
+        display_name="Seedance 2.5 Flash",
+        max_reference_images=10,
+        max_reference_videos=5,
+        max_reference_audios=5,
+        max_input_duration_seconds=30,
+        supports_audio_only_reference=True,
+        minimum_video_input_duration_seconds=2,
+        minimum_editing_video_input_duration_seconds=4,
+        prompt_languages=(
+            "zh", "en", "es", "id", "pt", "ja", "ms", "th", "ar", "vi", "ko",
+        ),
+        resolutions=("480p", "720p"),
+        minimum_duration_seconds=4,
+        maximum_duration_seconds=30,
+    ),
     "doubao-seedance-2-0-260128": SeedanceCapabilities(
         display_name="Seedance 2.0",
         max_reference_images=9,
         max_reference_videos=3,
         max_reference_audios=3,
         max_input_duration_seconds=15,
+        supports_audio_only_reference=False,
+        minimum_video_input_duration_seconds=2,
+        minimum_editing_video_input_duration_seconds=2,
         prompt_languages=("zh", "en", "es", "id", "pt", "ja"),
         resolutions=("480p", "720p", "1080p", "4k"),
         minimum_duration_seconds=4,
@@ -104,6 +131,9 @@ SEEDANCE_CAPABILITIES: dict[SeedanceModel, SeedanceCapabilities] = {
         max_reference_videos=3,
         max_reference_audios=3,
         max_input_duration_seconds=15,
+        supports_audio_only_reference=False,
+        minimum_video_input_duration_seconds=2,
+        minimum_editing_video_input_duration_seconds=2,
         prompt_languages=("zh", "en", "es", "id", "pt", "ja"),
         resolutions=("480p", "720p"),
         minimum_duration_seconds=4,
@@ -115,6 +145,9 @@ SEEDANCE_CAPABILITIES: dict[SeedanceModel, SeedanceCapabilities] = {
         max_reference_videos=3,
         max_reference_audios=3,
         max_input_duration_seconds=15,
+        supports_audio_only_reference=False,
+        minimum_video_input_duration_seconds=2,
+        minimum_editing_video_input_duration_seconds=2,
         prompt_languages=("zh", "en", "es", "id", "pt", "ja"),
         resolutions=("480p", "720p"),
         minimum_duration_seconds=4,
@@ -212,10 +245,15 @@ def seedance_input_duration_limit(model: SeedanceModel) -> int:
     return SEEDANCE_CAPABILITIES[model].max_input_duration_seconds
 
 
+def seedance_supports_audio_only_reference(model: SeedanceModel) -> bool:
+    return SEEDANCE_CAPABILITIES[model].supports_audio_only_reference
+
+
 def seedance_video_input_minimum(
     model: SeedanceModel,
     task_type: SeedanceTaskType,
 ) -> int:
-    if model == SEEDANCE_DEFAULT_MODEL and task_type in {"edit", "extend"}:
-        return 4
-    return 2
+    capabilities = SEEDANCE_CAPABILITIES[model]
+    if task_type == "edit":
+        return capabilities.minimum_editing_video_input_duration_seconds
+    return capabilities.minimum_video_input_duration_seconds

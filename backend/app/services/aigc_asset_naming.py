@@ -43,6 +43,7 @@ _NODE_BASE_NAMES = {
     "audio": "音频节点",
 }
 _IMAGE_OPERATION_BASE_NAMES = {
+    "text_to_image": "文生图",
     "image_to_image": "图生图",
     "image_edit": "图片编辑",
     "layer_decomposition": "图层拆分",

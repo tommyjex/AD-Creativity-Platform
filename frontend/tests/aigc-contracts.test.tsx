@@ -10,7 +10,11 @@ import {
   AIGC_NODE_REGISTRY
 } from "@/lib/aigc/node-registry";
 import { createAigcEditorStore } from "@/lib/aigc/editor-store";
-import { SEEDREAM_FLASH_MODEL } from "@/lib/aigc/seedream-models";
+import {
+  SEEDREAM_55_MODEL,
+  SEEDREAM_FLASH_MODEL,
+  SEEDREAM_PRO_MODEL
+} from "@/lib/aigc/seedream-models";
 import {
   AIGC_V2_NODE_TYPES,
   type AigcPipelineDefinition,
@@ -63,7 +67,11 @@ describe("AIGC contracts", () => {
       AIGC_NODE_REGISTRY.find((item) => item.type === "image_to_image")
     ).toMatchObject({
       executable: true,
-      models: [AIGC_DEFAULT_IMAGE_MODEL, SEEDREAM_FLASH_MODEL],
+      models: [
+        SEEDREAM_PRO_MODEL,
+        SEEDREAM_FLASH_MODEL,
+        SEEDREAM_55_MODEL
+      ],
       inputs: [
         {
           id: "image",
@@ -164,7 +172,7 @@ describe("AIGC contracts", () => {
           position: { x: 0, y: 0 },
           size: { width: 240, height: 160 },
           config: {
-            model: AIGC_DEFAULT_IMAGE_MODEL,
+            model: SEEDREAM_PRO_MODEL,
             aspect_ratio: "1:1",
             size: "2K",
             format: "png"
@@ -184,7 +192,19 @@ describe("AIGC contracts", () => {
     });
 
     expect(store.getState().definition.nodes[0]).toMatchObject({
-      config: { operation: AIGC_DEFAULT_IMAGE_OPERATION }
+      type: "image_to_image",
+      config: { operation: "image_to_image" }
+    });
+
+    expect(AIGC_DEFAULT_IMAGE_OPERATION).toBe("text_to_image");
+    store.getState().addNode("image_to_image");
+    expect(store.getState().definition.nodes.at(-1)).toMatchObject({
+      type: "image_to_image",
+      config: {
+        model: AIGC_DEFAULT_IMAGE_MODEL,
+        operation: "text_to_image",
+        generation_mode: "basic"
+      }
     });
 
     store.getState().addNode("layer_canvas");
@@ -205,6 +225,7 @@ describe("AIGC contracts", () => {
   it("shares Seedance capabilities with video node contracts", () => {
     expect(SEEDANCE_MODELS).toEqual([
       "doubao-seedance-2-5-260628",
+      "doubao-seedance-2-5-flash-261115",
       "doubao-seedance-2-0-260128",
       "doubao-seedance-2-0-fast-260128",
       "doubao-seedance-2-0-mini-260615"
@@ -214,7 +235,21 @@ describe("AIGC contracts", () => {
       maxReferenceImages: 30,
       maxReferenceVideos: 10,
       maxReferenceAudios: 10,
+      supportsAudioOnlyReference: true,
+      minimumEditingVideoInputDurationSeconds: 4,
       resolutions: ["480p", "720p", "1080p"],
+      duration: { minimum: 4, maximum: 30 }
+    });
+    expect(SEEDANCE_CAPABILITIES["doubao-seedance-2-5-flash-261115"]).toMatchObject({
+      displayName: "Seedance 2.5 Flash",
+      maxReferenceImages: 10,
+      maxReferenceVideos: 5,
+      maxReferenceAudios: 5,
+      maxInputDurationSeconds: 30,
+      supportsAudioOnlyReference: true,
+      minimumVideoInputDurationSeconds: 2,
+      minimumEditingVideoInputDurationSeconds: 4,
+      resolutions: ["480p", "720p"],
       duration: { minimum: 4, maximum: 30 }
     });
     expect(

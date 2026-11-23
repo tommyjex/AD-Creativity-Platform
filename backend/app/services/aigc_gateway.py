@@ -18,7 +18,7 @@ from uuid import uuid4
 from PIL import Image, ImageChops, UnidentifiedImageError
 from pydantic import Field, field_validator, model_validator
 
-from backend.app.core.logging import log_event
+from backend.app.core.logging import log_context, log_event
 from backend.app.repositories import NotFoundError, Repository
 from backend.app.schemas import (
     AIGC_DEFAULT_IMAGE_MODEL,
@@ -59,6 +59,7 @@ from backend.app.schemas import (
     validate_multi_track_edit_config,
 )
 from backend.app.schemas.aigc import (
+    AIGC_SEEDREAM_55_MODEL,
     AIGC_SEEDREAM_FLASH_MODEL,
     AIGC_SEEDREAM_PRO_MODEL,
 )
@@ -79,6 +80,10 @@ from backend.app.schemas.seedance import (
     SeedanceModel,
     SeedanceResolution,
     SeedanceTaskType,
+    seedance_supports_audio_only_reference,
+    validate_seedance_duration,
+    validate_seedance_reference_counts,
+    validate_seedance_resolution,
 )
 from backend.app.services.assets import (
     AigcMultiTrackAssetInput,
@@ -138,7 +143,7 @@ from backend.app.services.subtitles import segments_to_srt
 AIGC_LLM_EXECUTOR_VERSION = "aigc-llm-v1"
 AIGC_IMAGE_EXECUTOR_VERSION = "aigc-image-v3"
 AIGC_ENABLED_IMAGE_MODELS = frozenset(
-    {AIGC_SEEDREAM_PRO_MODEL, AIGC_SEEDREAM_FLASH_MODEL}
+    {AIGC_SEEDREAM_PRO_MODEL, AIGC_SEEDREAM_FLASH_MODEL, AIGC_SEEDREAM_55_MODEL}
 )
 AIGC_VIDEO_EXECUTOR_VERSION = "aigc-video-v3"
 AIGC_VIDEO_ENHANCEMENT_EXECUTOR_VERSION = "aigc-video-enhancement-v1"
@@ -191,7 +196,9 @@ class AigcImageExecutionParams(SchemaModel):
     format: ImageOutputFormat = ImageOutputFormat.PNG
     reference_asset_ids: list[str] = Field(default_factory=list, max_length=10)
     source_asset_id: str | None = None
-    operation: Literal["image_to_image"] = "image_to_image"
+    operation: Literal["text_to_image", "image_to_image"] = "image_to_image"
+    generation_mode: Literal["basic", "rgba"] = "basic"
+    background: Literal["opaque", "transparent"] | None = None
 
     @field_validator("reference_asset_ids")
     @classmethod
@@ -213,6 +220,18 @@ class AigcImageExecutionParams(SchemaModel):
 
     @model_validator(mode="after")
     def normalize_legacy_source_asset_id(self) -> "AigcImageExecutionParams":
+        if self.generation_mode == "rgba":
+            if self.model != AIGC_SEEDREAM_55_MODEL:
+                raise ValueError("RGBA generation requires Seedream 5.5")
+            self.format = ImageOutputFormat.PNG
+        effective_background = (
+            "transparent" if self.generation_mode == "rgba"
+            else "opaque" if self.model == AIGC_SEEDREAM_55_MODEL
+            else None
+        )
+        if self.background is not None and self.background != effective_background:
+            raise ValueError("background does not match model and generation mode")
+        self.background = effective_background
         if self.source_asset_id is None:
             return self
         if self.reference_asset_ids:
@@ -319,6 +338,27 @@ class AigcVideoExecutionParams(SchemaModel):
         if any(not value for value in normalized):
             raise ValueError("reference asset IDs must not be blank")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_model_capabilities(self) -> "AigcVideoExecutionParams":
+        validate_seedance_resolution(self.model, self.resolution)
+        validate_seedance_duration(
+            self.model,
+            -1 if self.task_type in {"edit", "extend"} else self.duration_seconds,
+        )
+        validate_seedance_reference_counts(
+            self.model,
+            reference_image_count=len(self.reference_image_asset_ids),
+            reference_video_count=len(self.reference_video_asset_ids),
+            reference_audio_count=len(self.reference_audio_asset_ids),
+        )
+        if (
+            self.reference_audio_asset_ids
+            and not (self.reference_image_asset_ids or self.reference_video_asset_ids)
+            and not seedance_supports_audio_only_reference(self.model)
+        ):
+            raise ValueError(f"{self.model} does not support audio-only input")
+        return self
 
 
 class AigcVideoEnhancementExecutionParams(VideoEnhancementConfig):
@@ -566,7 +606,8 @@ class AigcModelGateway:
                 AigcTaskType.IMAGE_TO_IMAGE,
             }:
                 async with asyncio.timeout(AIGC_IMAGE_TIMEOUT_SECONDS):
-                    result = await self._execute_image(task)
+                    with log_context(**context):
+                        result = await self._execute_image(task)
                 executor_version = AIGC_IMAGE_EXECUTOR_VERSION
             elif task.type == AigcTaskType.IMAGE_EDIT:
                 async with asyncio.timeout(AIGC_IMAGE_TIMEOUT_SECONDS):
@@ -582,7 +623,8 @@ class AigcModelGateway:
                 executor_version = AIGC_LAYER_EXECUTOR_VERSION
             elif task.type == AigcTaskType.VIDEO_GENERATION:
                 async with asyncio.timeout(self.video_timeout_seconds):
-                    result = await self._execute_video(task)
+                    with log_context(**context):
+                        result = await self._execute_video(task)
                 executor_version = AIGC_VIDEO_EXECUTOR_VERSION
             elif task.type == AigcTaskType.VIDEO_ENHANCEMENT:
                 result = await self._execute_video_enhancement(task)
@@ -797,7 +839,18 @@ class AigcModelGateway:
         self,
         task: AigcPipelineTaskAttempt,
     ) -> AigcTaskResult:
-        params = AigcImageExecutionParams.model_validate(task.params)
+        frozen_params = dict(task.params)
+        expected_operation = (
+            "image_to_image"
+            if task.type == AigcTaskType.IMAGE_TO_IMAGE
+            else "text_to_image"
+        )
+        frozen_params.setdefault("operation", expected_operation)
+        params = AigcImageExecutionParams.model_validate(frozen_params)
+        if params.operation != expected_operation:
+            raise ValueError("image operation does not match frozen task type")
+        if params.operation == "text_to_image" and params.reference_asset_ids:
+            raise ValueError("text_to_image must not include reference images")
         if params.model not in AIGC_ENABLED_IMAGE_MODELS:
             raise ValueError("image model is not enabled")
         source_url: str | None = None
@@ -861,6 +914,7 @@ class AigcModelGateway:
                 prompt=final_prompt,
                 size=params.size,
                 output_format=params.format,
+                generation_mode=params.generation_mode,
                 source_image_url=source_url,
                 reference_image_urls=reference_urls,
             ),
@@ -886,6 +940,11 @@ class AigcModelGateway:
                         mime_type=generated.mime_type,
                         metadata={
                             **generated.metadata,
+                            "model": params.model,
+                            "operation": params.operation,
+                            "generation_mode": params.generation_mode,
+                            "background": params.background,
+                            "format": params.format.value,
                             "origin": "aigc",
                             "aigc_role": "output",
                             "pipeline_id": task.pipeline_id,
@@ -906,6 +965,7 @@ class AigcModelGateway:
                             "executor_version": AIGC_IMAGE_EXECUTOR_VERSION,
                         },
                         validate_image_content=True,
+                        inspect_image_transparency=True,
                         expected_image_dimensions=(
                             None
                             if custom_dimensions is None
@@ -931,8 +991,6 @@ class AigcModelGateway:
                 )
             ) from exc
         except Exception as exc:
-            if custom_dimensions is None:
-                raise
             try:
                 self.repository.remove_aigc_task_assets(task.task_id)
             except Exception:
@@ -958,15 +1016,21 @@ class AigcModelGateway:
                     )
                 ]
             )
-        except Exception:
+        except Exception as exc:
             self.asset_storage.delete_asset_objects(asset)
             self.repository.delete_tool_asset(asset.id)
-            if custom_dimensions is not None:
-                try:
-                    self.repository.remove_aigc_task_assets(task.task_id)
-                except Exception:
-                    pass
-            raise
+            try:
+                self.repository.remove_aigc_task_assets(task.task_id)
+            except Exception:
+                pass
+            raise AigcGatewayError(
+                AigcTaskError(
+                    code="output_recording_failed",
+                    message="Generated image output could not be recorded",
+                    stage="output_recording",
+                ),
+                retryable=True,
+            ) from exc
         visible = self.asset_storage.with_access_url(asset)
         return AigcTaskResult(
             kind=AigcResultKind.ASSETS,
@@ -978,6 +1042,14 @@ class AigcModelGateway:
                     mime_type=asset.mime_type,
                     download_url=visible.url,
                     available=True,
+                    metadata={
+                        key: asset.metadata[key]
+                        for key in (
+                            "model", "operation", "generation_mode", "background",
+                            "format", "has_alpha", "has_transparency", "warning",
+                        )
+                        if key in asset.metadata
+                    },
                 )
             ],
         )
@@ -987,7 +1059,7 @@ class AigcModelGateway:
         task: AigcPipelineTaskAttempt,
     ) -> AigcTaskResult:
         params = AigcImageEditExecutionParams.model_validate(task.params)
-        if params.model not in AIGC_ENABLED_IMAGE_MODELS:
+        if params.model not in {AIGC_SEEDREAM_PRO_MODEL, AIGC_SEEDREAM_FLASH_MODEL}:
             raise ValueError("image edit model is not enabled")
         if params.edit_layer is not None:
             return await self._execute_layer_image_edit(task, params)
@@ -1906,13 +1978,20 @@ class AigcModelGateway:
                 for url in urls_by_slot["reference_videos"]
             ],
         ]
-        generated, naming = await self._generate_with_naming(
-            self.generation.generate_seedance_video(request),
-            AigcGeneratedMediaNamingRequest(
-                prompt=params.prompt,
-                visual_inputs=naming_visual_inputs,
-            ),
-        )
+        if params.prompt.strip() or naming_visual_inputs:
+            generated, naming = await self._generate_with_naming(
+                self.generation.generate_seedance_video(request),
+                AigcGeneratedMediaNamingRequest(
+                    prompt=params.prompt,
+                    visual_inputs=naming_visual_inputs,
+                ),
+            )
+        else:
+            # Audio-only input has no supported naming context.
+            generated = await self.generation.generate_seedance_video(request)
+            naming = AigcGeneratedMediaNamingResult(
+                status=AigcGeneratedMediaNamingStatus.SKIPPED,
+            )
         if (
             generated.type
             not in {
@@ -3505,6 +3584,7 @@ def _safe_video_metadata(
         "provider_request_id",
         "model",
         "generation_mode",
+        "task_type",
         "duration_seconds",
         "aspect_ratio",
         "resolution",

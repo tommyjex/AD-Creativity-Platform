@@ -35,9 +35,17 @@ from backend.app.schemas import (
     VideoNode,
     VideoGenerationNode,
 )
-from backend.app.schemas.aigc import AIGC_SEEDREAM_PRO_MODEL, AigcV2Node
+from backend.app.schemas.aigc import (
+    AIGC_SEEDREAM_PRO_MODEL,
+    AigcV2Node,
+    seedream_model_supports_generation_mode,
+    seedream_model_supports_operation,
+)
 from backend.app.schemas.aigc_definition_migration import migrate_aigc_definition_v2
-from backend.app.schemas.seedance import SEEDANCE_CAPABILITIES, SEEDANCE_DEFAULT_MODEL
+from backend.app.schemas.seedance import (
+    SEEDANCE_CAPABILITIES,
+    seedance_supports_audio_only_reference,
+)
 
 
 class AigcPlanAction(str, Enum):
@@ -408,12 +416,14 @@ def _image_port_enabled(
     operation = node.config.operation
     enabled = (
         {
+            "text_to_image": {"image"},
             "image_to_image": {"image"},
             "image_edit": {"image", "edited_layer"},
             "layer_decomposition": {"layers"},
         }
         if output
         else {
+            "text_to_image": {"prompt"},
             "image_to_image": {"image", "prompt"},
             "image_edit": {"edit_image", "edit_layer", "prompt"},
             "layer_decomposition": {"image", "prompt"},
@@ -577,7 +587,7 @@ def _validate_video_generation_inputs(
                 node_id=node.id,
             )
         if (
-            node.config.model != SEEDANCE_DEFAULT_MODEL
+            not seedance_supports_audio_only_reference(node.config.model)
             and audio_count > 0
             and image_count + video_count == 0
         ):
@@ -865,6 +875,26 @@ def _default_action(
 def _canonical_graph(
     definition: AigcGraphDefinition,
 ) -> AigcPipelineDefinitionV2:
+    # Keep DAG errors locatable even when legacy normalization validates config.
+    for node in definition.nodes:
+        if node.type not in {AigcNodeType.TEXT_TO_IMAGE, AigcNodeType.IMAGE_TO_IMAGE}:
+            continue
+        operation = getattr(node.config, "operation", node.type.value)
+        mode = getattr(node.config, "generation_mode", "basic")
+        if not seedream_model_supports_operation(node.config.model, operation):
+            raise AigcDagValidationError(
+                "model_not_supported_for_operation",
+                f"{node.config.model} does not support {operation}",
+                node_id=node.id,
+            )
+        if not seedream_model_supports_generation_mode(
+            node.config.model, operation, mode
+        ):
+            raise AigcDagValidationError(
+                "generation_mode_not_supported",
+                f"{mode} is not supported for {node.config.model} / {operation}",
+                node_id=node.id,
+            )
     if isinstance(definition, AigcPipelineDefinitionV2):
         return definition
     return AigcPipelineDefinitionV2.model_validate(

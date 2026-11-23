@@ -21,6 +21,7 @@ from backend.app.services.modelark import (
 )
 from backend.app.services.prompt_optimization import (
     PromptOptimizationSafetyError,
+    build_image_prompt_optimization_context,
     extract_protected_literals,
     render_image_prompt_sections,
     render_image_prompt_sections_with_warnings,
@@ -77,6 +78,95 @@ def video_request(text: str) -> AigcPromptOptimizeRequest:
         },
         text=text,
     )
+
+
+@pytest.mark.parametrize("operation", ["text_to_image", "image_to_image"])
+def test_rgba_prompt_context_preserves_request_and_transparent_goal(
+    operation: str,
+) -> None:
+    references = ["  保留主体商标  ", "参考图2<bbox>10 20 30 40</bbox>"]
+    request = AigcPromptOptimizeRequest(
+        target_node_id="unified-image",
+        target_type=operation,
+        target_config={
+            "model": "doubao-seedream-5-5-261028",
+            **({"operation": operation} if operation == "image_to_image" else {}),
+            "generation_mode": "rgba",
+            "aspect_ratio": "1:1",
+            "size": "2K",
+            "reference_image_count": 2 if operation == "image_to_image" else 0,
+        },
+        text="  生成红色产品主图  ",
+        optimization_direction="保持品牌与构图",
+        reference_instructions=references if operation == "image_to_image" else [],
+    )
+    before = request.model_dump(mode="json")
+
+    context = build_image_prompt_optimization_context(
+        request,
+        has_source_image=operation == "image_to_image",
+    )
+
+    assert context["target_config"] == before["target_config"]
+    assert context["current_text"] == before["text"]
+    assert context["reference_instructions"] == before["reference_instructions"]
+    assert context["optimization_direction"] == before["optimization_direction"]
+    assert context["has_source_image"] == (operation == "image_to_image")
+    goal = context["image_generation_goal"]
+    assert goal["operation"] == operation
+    assert goal["generation_mode"] == "rgba"
+    assert goal["background"] == "transparent"
+    assert goal["output_format"] == "png"
+    assert "RGBA 透明背景" in goal["guidance"]
+    assert "不覆写原提示词" in goal["guidance"]
+    assert "不触发生图" in goal["guidance"]
+    if operation == "image_to_image":
+        assert "普通参考图无需透明通道" in goal["guidance"]
+        assert "保留参考图顺序" in goal["guidance"]
+    assert request.model_dump(mode="json") == before
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ["text_to_image", "image_to_image", "image_edit", "layer_decomposition"],
+)
+def test_basic_prompt_context_keeps_existing_contract(operation: str) -> None:
+    target_type = "text_to_image" if operation == "text_to_image" else "image_to_image"
+    request = AigcPromptOptimizeRequest(
+        target_node_id="image-model",
+        target_type=target_type,
+        target_config={
+            "model": "doubao-seedream-5-0-pro-260628",
+            **({"operation": operation} if target_type == "image_to_image" else {}),
+            "aspect_ratio": "1:1",
+            "size": "2K",
+            "reference_image_count": 0 if target_type == "text_to_image" else 1,
+        },
+        text="保留主体",
+    )
+
+    assert build_image_prompt_optimization_context(request) == {
+        "target_node_id": request.target_node_id,
+        "target_type": request.target_type,
+        "target_config": request.target_config.model_dump(mode="json"),
+        "optimization_direction": request.optimization_direction,
+        "current_text": request.text,
+        "reference_instructions": [],
+        "has_source_image": False,
+    }
+
+
+@pytest.mark.parametrize("operation", ["image_edit", "layer_decomposition"])
+def test_rgba_goal_does_not_expand_edit_or_layer_paths(operation: str) -> None:
+    request = image_request([]).model_copy(
+        update={
+            "target_config": image_request([]).target_config.model_copy(
+                update={"operation": operation, "generation_mode": "rgba"}
+            )
+        }
+    )
+
+    assert "image_generation_goal" not in build_image_prompt_optimization_context(request)
 
 
 def test_extract_protected_literals_keeps_order_spelling_and_duplicates() -> None:

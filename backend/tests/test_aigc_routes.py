@@ -433,8 +433,33 @@ def test_v1_pipeline_save_upgrades_and_template_instance_remains_v2(
     assert pipeline["definition"]["schemaVersion"] == 2
     assert [node["type"] for node in pipeline["definition"]["nodes"]] == [
         "text",
-        "text_to_image",
+        "image_to_image",
     ]
+    legacy = AigcPipelineDefinition.model_validate(definition()).model_dump(
+        mode="json", by_alias=True
+    )
+    assert [node["id"] for node in pipeline["definition"]["nodes"]] == [
+        node["id"] for node in legacy["nodes"]
+    ]
+    assert pipeline["definition"]["edges"] == legacy["edges"]
+    assert pipeline["definition"]["viewport"] == legacy["viewport"]
+    for node, original in zip(
+        pipeline["definition"]["nodes"], legacy["nodes"], strict=True
+    ):
+        assert node["position"] == original["position"]
+        assert node["size"] == original["size"]
+        assert node["custom_name"] == original["custom_name"]
+    assert pipeline["definition"]["nodes"][0]["config"]["text"] == (
+        legacy["nodes"][0]["config"]["text"]
+    )
+    assert pipeline["definition"]["nodes"][0]["config"]["bbox_references"] == (
+        legacy["nodes"][0]["config"]["bbox_references"]
+    )
+    assert pipeline["definition"]["nodes"][1]["config"] == {
+        **legacy["nodes"][1]["config"],
+        "operation": "text_to_image",
+        "generation_mode": "basic",
+    }
 
     saved_template = aigc_client.post(
         f"/api/aigc/pipelines/{pipeline['id']}/templates",
@@ -443,6 +468,7 @@ def test_v1_pipeline_save_upgrades_and_template_instance_remains_v2(
     assert saved_template.status_code == 201
     template = saved_template.json()
     assert template["definition"]["schemaVersion"] == 2
+    assert template["definition"] == pipeline["definition"]
 
     instantiated = aigc_client.post(
         f"/api/aigc/templates/{template['id']}/instantiate",
@@ -990,6 +1016,103 @@ def test_prompt_optimization_falls_back_to_full_design_for_unreadable_asset(
     assert "把人物外套改为蓝色" in response.json()["optimized_text"]
     assert response.json()["generation_type"] == "文生图"
     assert response.json()["optimization_explanation"]
+
+
+@pytest.mark.parametrize(
+    ("target_type", "generation_mode"),
+    [
+        ("text_to_image", None),
+        ("text_to_image", "basic"),
+        ("text_to_image", "rgba"),
+        ("image_to_image", "rgba"),
+    ],
+)
+def test_prompt_optimization_image_modes_are_suggestions_without_side_effects(
+    aigc_client_and_repository: tuple[
+        TestClient,
+        InMemoryRepository | MySQLRepository,
+    ],
+    target_type: str,
+    generation_mode: str | None,
+) -> None:
+    client, repository = aigc_client_and_repository
+    model = (
+        "doubao-seedream-5-5-261028"
+        if generation_mode == "rgba"
+        else "doubao-seedream-5-0-pro-260628"
+    )
+    original_text = "  红色产品主图  "
+    draft = definition(text=original_text)
+    draft["nodes"][1]["type"] = "image_to_image"
+    draft["nodes"][1]["config"] = {
+        "model": model,
+        "operation": target_type,
+        **({"generation_mode": generation_mode} if generation_mode else {}),
+    }
+    pipeline_response = client.post(
+        "/api/aigc/pipelines",
+        json={"name": "RGBA 优化副作用回归", "definition": draft},
+    )
+    assert pipeline_response.status_code == 201
+    pipeline = pipeline_response.json()
+    runs_before = repository.list_aigc_runs(pipeline["id"])
+    tasks_before = repository.list_aigc_task_attempts()
+    references = ["  保留参考图1的商标  ", "保留参考图2的形状"]
+    optimize = AsyncMock(
+        return_value=AigcSeedreamPromptOptimizationResult(
+            generation_type="文生图" if target_type == "text_to_image" else "参考图生图",
+            optimized_text="生成清晰的红色产品主图，透明背景。",
+            optimization_explanation="明确主体和背景目标。",
+        )
+    )
+    generate_image = AsyncMock(
+        side_effect=AssertionError("prompt optimization must not generate images")
+    )
+    adapter = SimpleNamespace(
+        optimize_aigc_prompt=optimize,
+        generate_project_image=generate_image,
+    )
+    client.app.dependency_overrides[get_modelark_generation_service] = (
+        lambda: ModelArkGenerationService(adapter=adapter)
+    )
+    target_config = {
+        "model": model,
+        "aspect_ratio": "1:1",
+        "size": "2K",
+        "reference_image_count": 0 if target_type == "text_to_image" else 2,
+        **({"generation_mode": generation_mode} if generation_mode else {}),
+        **({"operation": target_type} if target_type == "image_to_image" else {}),
+    }
+
+    response = client.post(
+        "/api/aigc/prompts/optimize",
+        json={
+            "target_node_id": "model",
+            "target_type": target_type,
+            "target_config": target_config,
+            "text": original_text,
+            "reference_instructions": references if target_type == "image_to_image" else [],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["optimized_text"] != original_text
+    assert response.json()["optimized_reference_instructions"] == (
+        references if target_type == "image_to_image" else []
+    )
+    assert "target_config" not in response.json()
+    assert client.get(f"/api/aigc/pipelines/{pipeline['id']}").json() == pipeline
+    assert repository.list_aigc_runs(pipeline["id"]) == runs_before
+    assert repository.list_aigc_task_attempts() == tasks_before
+    optimize.assert_awaited_once()
+    forwarded = optimize.await_args.args[0]
+    assert forwarded.text == original_text
+    assert forwarded.target_config.generation_mode == (generation_mode or "basic")
+    assert forwarded.target_config.model == model
+    assert forwarded.reference_instructions == (
+        references if target_type == "image_to_image" else []
+    )
+    generate_image.assert_not_awaited()
 
 
 def test_prompt_optimization_has_no_pipeline_or_image_generation_side_effects(

@@ -6,6 +6,7 @@ from backend.app.services.aigc_asset_naming import (
     AIGC_ASSET_NAME_MAX_BYTES,
     AIGC_GENERATED_ASSET_NAME_SCHEME,
     aigc_generated_output_metadata,
+    aigc_node_display_name,
     build_aigc_generated_asset_name,
     build_aigc_output_asset_name,
 )
@@ -105,6 +106,7 @@ def test_build_subtitle_name_preserves_historical_custom_name() -> None:
 @pytest.mark.parametrize(
     ("operation", "expected"),
     [
+        ("text_to_image", "文生图"),
         ("image_to_image", "图生图"),
         ("image_edit", "图片编辑"),
         ("layer_decomposition", "图层拆分"),
@@ -120,6 +122,47 @@ def test_build_name_maps_image_operations(operation: str, expected: str) -> None
         mime_type="image/webp",
         output_ordinal=0,
     ) == f"画布-{expected}-图片1.webp"
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_build_name_keeps_migrated_text_to_image_label(version: int) -> None:
+    definition = _definition(
+        [_node("model", "text_to_image")],
+        version=version,
+    )
+
+    assert aigc_node_display_name(definition, "model") == "文生图"
+    assert build_aigc_output_asset_name(
+        pipeline_name="历史画布",
+        definition_snapshot=definition,
+        node_id="model",
+        mime_type="image/png",
+        output_ordinal=0,
+    ) == "历史画布-文生图-图片1.png"
+
+
+def test_build_name_groups_new_and_migrated_text_to_image_nodes() -> None:
+    definition = _definition(
+        [
+            _node("legacy", "text_to_image"),
+            _node("reference", "image_to_image"),
+            _node("new", "image_to_image", {"operation": "text_to_image"}),
+        ]
+    )
+
+    for node_id, expected in [
+        ("legacy", "文生图1"),
+        ("reference", "图生图"),
+        ("new", "文生图2"),
+    ]:
+        assert aigc_node_display_name(definition, node_id) == expected
+        assert build_aigc_output_asset_name(
+            pipeline_name="画布",
+            definition_snapshot=definition,
+            node_id=node_id,
+            mime_type="image/png",
+            output_ordinal=0,
+        ) == f"画布-{expected}-图片1.png"
 
 
 @pytest.mark.parametrize(

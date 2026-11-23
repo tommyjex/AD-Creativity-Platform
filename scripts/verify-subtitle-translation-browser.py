@@ -430,7 +430,7 @@ def run_creator(page, api, base):
     expect(box).to_be_visible()
     expect(box).to_have_css("white-space", "nowrap")
     expect(dialog.locator('[data-subtitle-panel="line-1"]')).to_have_css(
-        "background-color", "rgba(51, 51, 51, 0.35)"
+        "background-color", "rgba(0, 0, 0, 0)"
     )
     assert box.evaluate("e => Math.abs(parseFloat(e.style.width) - 85) < 0.01")
     assert box.evaluate("e => Math.abs(parseFloat(e.style.left) - 10) < 0.01")
@@ -943,7 +943,7 @@ def run_categories(page, api, base):
     dialog = review()
     fallback = dialog.locator('[data-subtitle-panel="line-1"]')
     expect(fallback).to_be_visible()
-    expect(fallback).to_contain_text("产品图层加载失败")
+    expect(fallback).to_contain_text("图层加载失败；文字回退底板使用接口默认值")
     expect(fallback).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     panel_controls(dialog, True)
     screenshot("product-failed-png")
@@ -964,7 +964,7 @@ def run_categories(page, api, base):
         expect(dialog.get_by_label("字幕 1底板模式")).to_have_value("custom")
         expect(dialog.get_by_label("字幕 3底板模式")).to_have_value("none")
         expect(dialog.locator('[data-subtitle-panel="line-1"]')).to_have_css(
-            "background-color", re.compile(r"rgba\(204, 34, 0, 0\.5(?:02)?\)"))
+            "background-color", "rgba(0, 0, 0, 0)")
         screenshot("unboxing-restored")
         dialog.get_by_role("button", name="关闭", exact=True).click()
         assert [{key: item.get(key) for key in saved} for item, saved in

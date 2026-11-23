@@ -15,6 +15,18 @@ export interface AigcAssetDownload {
   url: string;
 }
 
+export function isAigcRgbaImageAsset(metadata: Record<string, unknown> | undefined): boolean {
+  return metadata?.generation_mode === "rgba" || metadata?.background === "transparent";
+}
+
+export function aigcImageTransparencyWarning(metadata: Record<string, unknown> | undefined): string | null {
+  const code = "rgba_transparency_unverified";
+  const unverified = metadata?.warning === code ||
+    (isAigcRgbaImageAsset(metadata) &&
+      (metadata?.has_alpha === false || metadata?.has_transparency === false));
+  return unverified ? "透明效果尚未验证，仍可使用和下载原图。" : null;
+}
+
 export function getAigcImageDownload(
   asset: AigcResultAsset | undefined,
   title: string,

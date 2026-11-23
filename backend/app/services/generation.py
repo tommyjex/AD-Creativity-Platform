@@ -157,6 +157,7 @@ class ModelArkGenerationService:
         prompt: str,
         size: SeedreamGenerationSize,
         output_format: ImageOutputFormat,
+        generation_mode: Literal["basic", "rgba"] = "basic",
         source_image_url: str | None = None,
         reference_image_urls: Sequence[str] | None = None,
     ) -> GeneratedAssetResult:
@@ -168,6 +169,7 @@ class ModelArkGenerationService:
                 prompt=prompt,
                 size=size,
                 output_format=output_format,
+                generation_mode=generation_mode,
                 source_image_url=source_image_url,
                 reference_image_urls=list(reference_image_urls or []),
             )
@@ -387,16 +389,22 @@ class ModelArkGenerationService:
         source_image_url: str | None = None,
         reference_image_urls: Sequence[str] | None = None,
     ) -> GeneratedAssetResult:
+        operation = frozen_input.operation
+        references = list(reference_image_urls or [])
+        # Legacy project reference-guided generation uses the same image API.
+        if operation == ImageGenerationOperation.TEXT_TO_IMAGE and references:
+            operation = ImageGenerationOperation.IMAGE_TO_IMAGE
+            source_image_url, references = references[0], references[1:]
         return await self.adapter.generate_project_image(
             ProjectImageGenerationRequest(
                 project_id=frozen_input.project_id,
                 model=frozen_input.model,
-                operation=frozen_input.operation,
+                operation=operation,
                 prompt=frozen_input.normalized_prompt,
                 size=frozen_input.size,
                 output_format=frozen_input.format,
                 source_image_url=source_image_url,
-                reference_image_urls=list(reference_image_urls or []),
+                reference_image_urls=references,
             )
         )
 

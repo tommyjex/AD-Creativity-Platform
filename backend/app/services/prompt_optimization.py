@@ -258,6 +258,49 @@ class RecoverablePromptFact:
     rendered_value: str
 
 
+def build_image_prompt_optimization_context(
+    request: AigcPromptOptimizeRequest,
+    *,
+    has_source_image: bool = False,
+) -> dict[str, object]:
+    config = request.target_config
+    context: dict[str, object] = {
+        "target_node_id": request.target_node_id,
+        "target_type": request.target_type,
+        "target_config": config.model_dump(mode="json"),
+        "optimization_direction": request.optimization_direction,
+        "current_text": request.text,
+        "reference_instructions": list(request.reference_instructions),
+        "has_source_image": has_source_image,
+    }
+    operation = (
+        "text_to_image"
+        if request.target_type == "text_to_image"
+        else getattr(config, "operation", None)
+    )
+    if (
+        operation in {"text_to_image", "image_to_image"}
+        and getattr(config, "generation_mode", "basic") == "rgba"
+    ):
+        context["image_generation_goal"] = {
+            "operation": operation,
+            "generation_mode": "rgba",
+            "background": "transparent",
+            "output_format": "png",
+            "guidance": (
+                "目标是 RGBA 透明背景 PNG；仅将透明背景作为提示词优化建议的上下文，"
+                "保留用户原意，不覆写原提示词，不改变模型、操作或生图模式，不触发生图。"
+                + (
+                    "这是文生图目标，不消费参考图片。"
+                    if operation == "text_to_image"
+                    else "这是参考图生图目标，普通参考图无需透明通道；"
+                    "保留参考图顺序及对应说明，不改为图片编辑或图层拆分。"
+                )
+            ),
+        }
+    return context
+
+
 def extract_protected_literals(value: str) -> tuple[str, ...]:
     candidates: list[tuple[int, int, int, str]] = []
     for priority, pattern in enumerate(_PATTERNS):

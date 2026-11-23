@@ -51,14 +51,17 @@ AIGC_MAX_EDGES = 200
 AIGC_DEFAULT_TEXT_MODEL = "doubao-seed-evolving"
 AIGC_SEEDREAM_PRO_MODEL = "doubao-seedream-5-0-pro-260628"
 AIGC_SEEDREAM_FLASH_MODEL = "doubao-seedream-5-0-flash-260915"
+AIGC_SEEDREAM_55_MODEL = "doubao-seedream-5-5-261028"
 AIGC_DEFAULT_IMAGE_MODEL = AIGC_SEEDREAM_PRO_MODEL
 AIGC_IMAGE_MODELS = (
     AIGC_SEEDREAM_PRO_MODEL,
     AIGC_SEEDREAM_FLASH_MODEL,
+    AIGC_SEEDREAM_55_MODEL,
 )
 AigcImageModel = Literal[
     "doubao-seedream-5-0-pro-260628",
     "doubao-seedream-5-0-flash-260915",
+    "doubao-seedream-5-5-261028",
 ]
 AIGC_GENERATED_MEDIA_NAMING_MODEL = "doubao-seed-2-0-mini-260428"
 AIGC_JSON_PARSER_DEFAULT_PATH = "$.items"
@@ -333,10 +336,40 @@ AigcImageSize: TypeAlias = SeedreamImageSize
 AigcImageToImageSize: TypeAlias = Literal["auto"] | SeedreamImageSize
 AigcImageFormat: TypeAlias = Literal["png", "jpeg"]
 AigcImageOperation: TypeAlias = Literal[
+    "text_to_image",
     "image_to_image",
     "image_edit",
     "layer_decomposition",
 ]
+AigcImageGenerationMode: TypeAlias = Literal["basic", "rgba"]
+AIGC_IMAGE_MODEL_OPERATIONS: dict[str, frozenset[str]] = {
+    AIGC_SEEDREAM_PRO_MODEL: frozenset(
+        {"text_to_image", "image_to_image", "image_edit", "layer_decomposition"}
+    ),
+    AIGC_SEEDREAM_FLASH_MODEL: frozenset(
+        {"text_to_image", "image_to_image", "image_edit"}
+    ),
+    AIGC_SEEDREAM_55_MODEL: frozenset({"text_to_image", "image_to_image"}),
+}
+
+
+def seedream_model_supports_operation(model: str, operation: str) -> bool:
+    return operation in AIGC_IMAGE_MODEL_OPERATIONS.get(model, frozenset())
+
+
+def seedream_model_supports_generation_mode(
+    model: str, operation: str, generation_mode: str
+) -> bool:
+    return seedream_model_supports_operation(model, operation) and (
+        generation_mode == "basic"
+        or (
+            generation_mode == "rgba"
+            and model == AIGC_SEEDREAM_55_MODEL
+            and operation in {"text_to_image", "image_to_image"}
+        )
+    )
+
+
 AigcPromptOptimizationMode: TypeAlias = Literal[
     "llm",
     "text_to_image",
@@ -588,6 +621,7 @@ class AigcPromptLlmTargetConfig(SchemaModel):
 
 class AigcPromptTextToImageTargetConfig(SchemaModel):
     model: str = Field(..., min_length=1, max_length=255)
+    generation_mode: AigcImageGenerationMode = "basic"
     aspect_ratio: AigcImageAspectRatio
     size: AigcImageSize
     reference_image_count: Literal[0] = 0
@@ -596,6 +630,7 @@ class AigcPromptTextToImageTargetConfig(SchemaModel):
 class AigcPromptImageToImageTargetConfig(SchemaModel):
     model: str = Field(..., min_length=1, max_length=255)
     operation: AigcImageOperation
+    generation_mode: AigcImageGenerationMode = "basic"
     aspect_ratio: AigcImageAspectRatio
     size: AigcImageToImageSize
     reference_image_count: int = Field(..., ge=0, le=10)
@@ -1061,6 +1096,20 @@ class ImageModelConfig(SchemaModel):
     aspect_ratio: AigcImageAspectRatio = "1:1"
     size: AigcImageSize = "2K"
     format: AigcImageFormat = "png"
+    generation_mode: AigcImageGenerationMode = "basic"
+
+    @model_validator(mode="after")
+    def validate_generation_contract(self) -> ImageModelConfig:
+        operation = getattr(self, "operation", "text_to_image")
+        if not seedream_model_supports_operation(self.model, operation):
+            raise ValueError("model_not_supported_for_operation")
+        if not seedream_model_supports_generation_mode(
+            self.model, operation, self.generation_mode
+        ):
+            raise ValueError("generation_mode_not_supported")
+        if self.generation_mode == "rgba":
+            self.format = "png"
+        return self
 
 
 class ImageToImageConfig(ImageModelConfig):
@@ -1080,7 +1129,7 @@ class ImageToImageConfig(ImageModelConfig):
 
     @model_validator(mode="after")
     def validate_operation_size(self) -> "ImageToImageConfig":
-        if self.operation == "image_to_image":
+        if self.operation in {"text_to_image", "image_to_image"}:
             if self.size == "auto":
                 raise ValueError("auto size is only supported for layer_decomposition")
             return self
@@ -1091,6 +1140,20 @@ class ImageToImageConfig(ImageModelConfig):
                 f"{self.operation} only supports 1K, 1.5K, or 2K image sizes"
             )
         return self
+
+
+def normalize_aigc_image_generation_config(
+    config: dict[str, object],
+    node_type: Literal["text_to_image", "image_to_image"] = "image_to_image",
+) -> dict[str, JsonValue]:
+    """Normalize current effective config without touching frozen task params."""
+    if node_type == "text_to_image" and config.get(
+        "operation", "text_to_image"
+    ) != "text_to_image":
+        raise ValueError("invalid image operation")
+    return ImageToImageConfig.model_validate(
+        {"operation": node_type, **config}
+    ).model_dump(mode="json")
 
 
 class LayerCanvasConfig(SchemaModel):
@@ -2695,7 +2758,7 @@ def _normalize_active_aigc_definition(value: object) -> object:
     if isinstance(value, BaseModel):
         value = value.model_dump(mode="json", by_alias=True)
     if isinstance(value, dict):
-        value = dict(value)
+        value = deepcopy(value)
         if "schema_version" in value and "schemaVersion" not in value:
             value["schemaVersion"] = value.pop("schema_version")
         edges = value.get("edges")

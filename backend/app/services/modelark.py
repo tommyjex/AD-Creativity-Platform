@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -19,7 +20,8 @@ from pydantic import (
 )
 
 from ..core.config import Settings, get_settings
-from ..core.logging import emit_tls_only_event
+from ..core.logging import emit_tls_only_event, log_event
+from ..schemas.aigc import AIGC_SEEDREAM_55_MODEL
 from ..schemas import (
     AIGC_GENERATED_MEDIA_NAMING_MODEL,
     AigcGeneratedMediaName,
@@ -59,6 +61,7 @@ from ..schemas.seedance import (
     SeedanceModel,
     SeedanceResolution,
     SeedanceTaskType,
+    seedance_supports_audio_only_reference,
     validate_seedance_duration,
     validate_seedance_reference_counts,
     validate_seedance_resolution,
@@ -421,11 +424,18 @@ class ProjectImageGenerationRequest(SchemaModel):
     prompt: str = Field(..., min_length=1)
     size: SeedreamGenerationSize = ImageGenerationSize.TWO_K
     output_format: ImageOutputFormat = ImageOutputFormat.PNG
+    generation_mode: Literal["basic", "rgba"] = "basic"
     source_image_url: str | None = Field(default=None, min_length=1)
     reference_image_urls: list[str] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def validate_source_image(self) -> "ProjectImageGenerationRequest":
+        if self.generation_mode == "rgba":
+            if self.model != AIGC_SEEDREAM_55_MODEL:
+                raise ValueError("RGBA generation requires Seedream 5.5")
+            self.output_format = ImageOutputFormat.PNG
+        if len(self.reference_image_urls) + bool(self.source_image_url) > 10:
+            raise ValueError("image generation supports at most 10 reference images")
         if (
             self.operation == ImageGenerationOperation.IMAGE_TO_IMAGE
             and not self.source_image_url
@@ -433,10 +443,16 @@ class ProjectImageGenerationRequest(SchemaModel):
             raise ValueError("image_to_image requires source_image_url")
         if (
             self.operation == ImageGenerationOperation.TEXT_TO_IMAGE
-            and self.source_image_url is not None
+            and (self.source_image_url is not None or self.reference_image_urls)
         ):
-            raise ValueError("text_to_image must not include source_image_url")
+            raise ValueError("text_to_image must not include source or reference images")
         return self
+
+    @property
+    def background(self) -> Literal["opaque", "transparent"] | None:
+        if self.model != AIGC_SEEDREAM_55_MODEL:
+            return None
+        return "transparent" if self.generation_mode == "rgba" else "opaque"
 
 
 class LayerDecompositionRequest(SchemaModel):
@@ -659,7 +675,7 @@ class SeedanceVideoGenerationRequest(SchemaModel):
                     "multimodal_reference requires prompt or reference media"
                 )
             if (
-                self.model != "doubao-seedance-2-5-260628"
+                not seedance_supports_audio_only_reference(self.model)
                 and self.reference_audio_urls
                 and not (
                     self.reference_image_urls or self.reference_video_urls
@@ -799,6 +815,7 @@ def _seedance_metadata(
     return {
         "model": request.model,
         "generation_mode": request.generation_mode,
+        "task_type": request.task_type,
         "provider": provider,
         "provider_task_id": provider_task_id,
         "provider_request_id": provider_request_id,
@@ -1646,6 +1663,10 @@ class BytePlusModelArkAdapter:
             "watermark": False,
             "stream": False,
         }
+        from byteplussdkarkruntime._types import NOT_GIVEN
+
+        if request.background is not None:
+            kwargs["extra_body"] = {"background": request.background}
         image_urls = [
             *( [request.source_image_url] if request.source_image_url else [] ),
             *request.reference_image_urls,
@@ -1654,19 +1675,56 @@ class BytePlusModelArkAdapter:
             kwargs["image"] = (
                 image_urls[0] if len(image_urls) == 1 else image_urls
             )
+        else:
+            # SDK defaults serialize image=None; NOT_GIVEN omits the JSON field.
+            kwargs["image"] = NOT_GIVEN
+        request_context = {
+            "model": request.model,
+            "operation": request.operation.value,
+            "generation_mode": request.generation_mode,
+            "background": request.background,
+            "format": request.output_format.value,
+        }
+        logger = logging.getLogger(__name__)
+        log_event(logger, "image.generation", outcome="started", **request_context)
         try:
-            response = await asyncio.to_thread(
-                self.client.images.generate,
-                **kwargs,
-            )
+            if request.model == AIGC_SEEDREAM_55_MODEL:
+                from byteplussdkarkruntime.types.images import ImagesResponse
+
+                # Images.generate adds null group/search fields and cannot omit
+                # its complex options. Keep the SDK transport with an exact body.
+                extra_body = kwargs.pop("extra_body")
+                body = {key: value for key, value in kwargs.items() if value is not NOT_GIVEN}
+                response = await asyncio.to_thread(
+                    self.client.post,
+                    "/images/generations",
+                    cast_to=ImagesResponse,
+                    body=body,
+                    options={"extra_body": extra_body},
+                )
+            else:
+                response = await asyncio.to_thread(
+                    self.client.images.generate,
+                    **kwargs,
+                )
             url = self._first_image_url(response)
-        except ModelArkProviderError:
+        except ModelArkProviderError as exc:
+            log_event(
+                logger, "image.generation", outcome="failed",
+                **request_context, **exc.safe_log_fields(),
+            )
             raise
         except Exception as exc:
-            raise _provider_error_from_exception(
+            error = _provider_error_from_exception(
                 exc,
                 phase="image_generate",
-            ) from exc
+            )
+            log_event(
+                logger, "image.generation", outcome="failed",
+                **request_context, **error.safe_log_fields(),
+            )
+            raise error from exc
+        log_event(logger, "image.generation", outcome="succeeded", **request_context)
 
         mime_type = (
             "image/png"
@@ -1682,6 +1740,8 @@ class BytePlusModelArkAdapter:
                 "model": request.model,
                 "provider": "byteplus-modelark",
                 "operation": request.operation.value,
+                "generation_mode": request.generation_mode,
+                "background": request.background,
                 **size_metadata,
                 "format": request.output_format.value,
                 "status": Status.SUCCEEDED.value,
@@ -1816,13 +1876,18 @@ class BytePlusModelArkAdapter:
         self,
         request: ToolVideoGenerationRequest,
     ) -> GeneratedAssetResult:
-        return await self.generate_seedance_video(_seedance_request_from_tool(request))
+        result = await self.generate_seedance_video(_seedance_request_from_tool(request))
+        # Keep the independent tool result contract unchanged.
+        result.metadata.pop("task_type", None)
+        return result
 
     async def generate_seedance_video(
         self,
         request: SeedanceVideoGenerationRequest,
     ) -> GeneratedAssetResult:
         content: list[dict[str, object]] = []
+        from byteplussdkarkruntime._types import NOT_GIVEN
+
         if request.prompt:
             content.append({"type": "text", "text": request.prompt})
         for url, role in (
@@ -1862,6 +1927,29 @@ class BytePlusModelArkAdapter:
             for url in request.reference_audio_urls
         )
 
+        safe_parameters = {
+            key: value
+            for key, value in _seedance_metadata(
+                request,
+                provider="volcengine-modelark",
+                provider_task_id="",
+                provider_request_id=None,
+            ).items()
+            if key in {
+                "model", "generation_mode", "task_type", "provider",
+                "duration_seconds", "aspect_ratio", "resolution", "generate_audio",
+                "uses_first_frame", "uses_last_frame", "reference_image_count",
+                "reference_video_count", "reference_audio_count",
+            }
+        }
+        logger = logging.getLogger(__name__)
+        log_event(logger, "seedance.generation", outcome="started", **safe_parameters)
+        emit_tls_only_event(
+            "seedance.request",
+            outcome="started",
+            output_text=json.dumps(safe_parameters, sort_keys=True),
+            **safe_parameters,
+        )
         try:
             created = await asyncio.to_thread(
                 self.client.content_generation.tasks.create,
@@ -1873,9 +1961,19 @@ class BytePlusModelArkAdapter:
                 generate_audio=request.generate_audio,
                 return_last_frame=True,
                 watermark=False,
+                **(
+                    {"draft": NOT_GIVEN}
+                    if request.model == "doubao-seedance-2-5-flash-261115"
+                    else {}
+                ),
             )
         except Exception as exc:
-            raise _provider_error_from_exception(exc, phase="create") from exc
+            error = _provider_error_from_exception(exc, phase="create")
+            log_event(
+                logger, "seedance.generation", outcome="failed",
+                **safe_parameters, **error.safe_log_fields(),
+            )
+            raise error from exc
 
         try:
             task_id = getattr(created, "id", None)
@@ -1894,7 +1992,11 @@ class BytePlusModelArkAdapter:
                     phase="poll",
                     provider_task_id=task_id.strip(),
                 )
-        except ModelArkProviderError:
+        except ModelArkProviderError as exc:
+            log_event(
+                logger, "seedance.generation", outcome="failed",
+                **safe_parameters, **exc.safe_log_fields(),
+            )
             raise
         except Exception as exc:
             raise _provider_error_from_exception(
@@ -1903,6 +2005,10 @@ class BytePlusModelArkAdapter:
                 provider_task_id=task_id.strip(),
             ) from exc
 
+        log_event(
+            logger, "seedance.generation", outcome="succeeded",
+            **safe_parameters, provider_task_id=task_id.strip(),
+        )
         return GeneratedAssetResult(
             type=AssetType.STORYBOARD_VIDEO,
             stage=Stage.VIDEO,
@@ -2842,6 +2948,13 @@ class MockModelArkAdapter:
         source_image_url: str | None = None,
     ) -> AigcPromptOptimizationProviderResult:
         if request.target_type in {"text_to_image", "image_to_image"}:
+            from .prompt_optimization import build_image_prompt_optimization_context
+
+            context = build_image_prompt_optimization_context(
+                request,
+                has_source_image=source_image_url is not None,
+            )
+            rgba_goal = context.get("image_generation_goal")
             if (
                 source_image_url is None
                 and request.target_config.reference_image_count == 0
@@ -2852,7 +2965,7 @@ class MockModelArkAdapter:
                     "形成可直接执行的完整画面描述。"
                 )
                 explanation = "补充了画面环境、构图、色彩和光影信息。"
-            elif self._mock_uses_local_edit(request, source_image_url):
+            elif not rgba_goal and self._mock_uses_local_edit(request, source_image_url):
                 generation_type = "图像编辑"
                 optimized_text = (
                     f"{request.text}。仅执行上述编辑，保持未指定的主体身份、"
@@ -2866,6 +2979,9 @@ class MockModelArkAdapter:
                     f"保留其识别特征并生成新画面：{request.text}"
                 )
                 explanation = "明确了参考图需要保留的特征和新画面要求。"
+            if rgba_goal:
+                optimized_text += " 输出目标为 RGBA 透明背景 PNG。"
+                explanation += "保留 RGBA 透明背景目标。"
             return BytePlusModelArkAdapter._parse_seedream_prompt_payload(
                 "\n".join(
                     [
@@ -3443,6 +3559,8 @@ class MockModelArkAdapter:
                 "model": request.model,
                 "provider": "mock-modelark",
                 "operation": request.operation.value,
+                "generation_mode": request.generation_mode,
+                "background": request.background,
                 **size_metadata,
                 "format": request.output_format.value,
                 "status": Status.SUCCEEDED.value,
@@ -3640,7 +3758,9 @@ class MockModelArkAdapter:
         self,
         request: ToolVideoGenerationRequest,
     ) -> GeneratedAssetResult:
-        return await self.generate_seedance_video(_seedance_request_from_tool(request))
+        result = await self.generate_seedance_video(_seedance_request_from_tool(request))
+        result.metadata.pop("task_type", None)
+        return result
 
     async def generate_seedance_video(
         self,
@@ -4375,15 +4495,12 @@ class MockModelArkAdapter:
         has_source_image: bool = False,
     ) -> tuple[str, str]:
         if request.target_type in {"text_to_image", "image_to_image"}:
-            context = {
-                "target_node_id": request.target_node_id,
-                "target_type": request.target_type,
-                "target_config": request.target_config.model_dump(mode="json"),
-                "optimization_direction": request.optimization_direction,
-                "current_text": request.text,
-                "reference_instructions": request.reference_instructions,
-                "has_source_image": has_source_image,
-            }
+            from .prompt_optimization import build_image_prompt_optimization_context
+
+            context = build_image_prompt_optimization_context(
+                request,
+                has_source_image=has_source_image,
+            )
             return (
                 load_seedream_image_prompt(),
                 "\n".join(

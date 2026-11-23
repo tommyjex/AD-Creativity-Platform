@@ -18,6 +18,7 @@ from .aigc import (
     VideoConfig,
     VideoInputConfig,
     VideoOutputConfig,
+    normalize_aigc_image_generation_config,
 )
 
 LEGACY_MODALITY_TYPES = frozenset(
@@ -112,7 +113,7 @@ def _migrate_v1_node(node: dict[str, Any]) -> dict[str, Any]:
             AudioConfig,
             {**source, "title": None},
         )
-    return migrated
+    return _normalize_image_generation_node(migrated)
 
 
 def _normalize_v2_node(node: dict[str, Any]) -> dict[str, Any]:
@@ -131,7 +132,18 @@ def _normalize_v2_node(node: dict[str, Any]) -> dict[str, Any]:
             config_model,
             node.get("config", {}),
         )
-    return migrated
+    return _normalize_image_generation_node(migrated)
+
+
+def _normalize_image_generation_node(node: dict[str, Any]) -> dict[str, Any]:
+    node_type = node.get("type")
+    if node_type in {"text_to_image", "image_to_image"}:
+        node["config"] = normalize_aigc_image_generation_config(
+            _mapping(node.get("config", {}), "node config"),
+            node_type,
+        )
+        node["type"] = "image_to_image"
+    return node
 
 
 def migrate_aigc_definition_v2(

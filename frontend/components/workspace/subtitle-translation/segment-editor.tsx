@@ -82,7 +82,7 @@ export const SubtitleSegmentEditor = memo(function SubtitleSegmentEditor({
         </label>
         <label className="text-xs text-muted-foreground">对齐
           <select aria-label={`${title}对齐`} className={subtitleFieldClass} value={segment.style.alignment ?? ""} onChange={(event) => changeStyle({ alignment: event.target.value as SubtitleStyle["alignment"] || null })}>
-            <option value="">原始 {segment.alignment}</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
+            <option value="">自动 · 按字幕位置</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
           </select>
         </label>
         <label className="text-xs text-muted-foreground">文字色

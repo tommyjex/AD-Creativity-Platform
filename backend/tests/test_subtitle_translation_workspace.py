@@ -395,7 +395,7 @@ def test_render_layout_version_changes_identity_without_changing_draft(
     service = subtitle_service
     workspace, extraction = extracted(service)
     current_version = layout.LAYOUT_VERSION
-    assert current_version == "single-line-png-text-default-background-v8"
+    assert current_version == "single-line-footnote14-right1-v10"
     monkeypatch.setattr(layout, "LAYOUT_VERSION", "single-line-adaptive-panel35-v1")
     request = SubtitleStageRequest(expected_revision=workspace.revision)
     first = service.submit(workspace.id, "render", request)

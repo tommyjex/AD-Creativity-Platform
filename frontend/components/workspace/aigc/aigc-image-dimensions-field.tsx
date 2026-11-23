@@ -29,10 +29,12 @@ interface DimensionDraftOverride extends DimensionDraft {
 
 export function AigcImageDimensionsField({
   config,
+  formatLocked = false,
   nodeId,
   onChange
 }: {
   config: ImageModelConfig;
+  formatLocked?: boolean;
   nodeId: string;
   onChange: (config: ImageModelConfig) => void;
 }) {
@@ -156,15 +158,18 @@ export function AigcImageDimensionsField({
       )}
 
       <SelectField
+        disabled={formatLocked}
         label="输出格式"
         onChange={(value) =>
           onChange({ ...config, format: value as AigcImageFormat })
         }
-        options={[
+        options={formatLocked ? [
+          { label: "PNG（RGBA 模式固定）", value: "png" }
+        ] : [
           { label: "PNG", value: "png" },
           { label: "JPEG", value: "jpeg" }
         ]}
-        value={config.format}
+        value={formatLocked ? "png" : config.format}
       />
     </div>
   );
@@ -241,11 +246,13 @@ function DimensionInput({
 }
 
 function SelectField({
+  disabled = false,
   label,
   onChange,
   options,
   value
 }: {
+  disabled?: boolean;
   label: string;
   onChange: (value: string) => void;
   options: readonly (string | { label: string; value: string })[];
@@ -256,6 +263,7 @@ function SelectField({
       {label}
       <select
         className="mt-1 h-9 min-w-0 w-full rounded-md border border-input bg-card px-2 text-xs text-foreground"
+        disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.value)}
         value={value}
       >

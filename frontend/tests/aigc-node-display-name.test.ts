@@ -59,7 +59,7 @@ function seedreamNode(
 }
 
 describe("AIGC node display names", () => {
-  it("uses modality names and registry or Seedream titles elsewhere", () => {
+  it("uses modality names and a unified image generation title", () => {
     const nodes = [
       inputNode("text", "text"),
       inputNode("image", "image"),
@@ -76,9 +76,9 @@ describe("AIGC node display names", () => {
       "图片节点",
       "视频节点",
       "音频节点",
-      "图生图",
-      "图片编辑",
-      "图层拆分",
+      "图片生成",
+      "图片生成",
+      "图片生成",
       "图片节点"
     ]);
   });
@@ -170,7 +170,7 @@ describe("AIGC node display names", () => {
     expect(remaining).toEqual(before);
   });
 
-  it("ignores position changes and groups Seedream nodes by current title", () => {
+  it("keeps image generation numbering stable across position and operation changes", () => {
     const nodes = [
       seedreamNode("generate-a", "image_to_image"),
       seedreamNode("edit", "image_edit"),
@@ -185,16 +185,16 @@ describe("AIGC node display names", () => {
 
     expect(
       nodes.map((node) => beforeDrag.get(node.id)?.displayName)
-    ).toEqual(["图生图1", "图片编辑", "图生图2"]);
+    ).toEqual(["图片生成1", "图片生成2", "图片生成3"]);
     expect(
       dragged.map((node) => afterDrag.get(node.id)?.displayName)
-    ).toEqual(["图生图1", "图片编辑", "图生图2"]);
+    ).toEqual(["图片生成1", "图片生成2", "图片生成3"]);
 
     const changedMode = structuredClone(dragged);
     changedMode[2] = seedreamNode("generate-b", "image_edit");
     const changedNames = deriveAigcNodeDisplayNames(changedMode);
     expect(
       changedMode.map((node) => changedNames.get(node.id)?.displayName)
-    ).toEqual(["图生图", "图片编辑1", "图片编辑2"]);
+    ).toEqual(["图片生成1", "图片生成2", "图片生成3"]);
   });
 });

@@ -61,10 +61,16 @@ from backend.app.schemas import (
     VideoSubtitleExtractionNode,
     validate_multi_track_edit_config,
 )
-from backend.app.schemas.aigc import AigcV2Node
+from backend.app.schemas.aigc import (
+    AIGC_SEEDREAM_55_MODEL,
+    AigcV2Node,
+    normalize_aigc_image_generation_config,
+    seedream_model_supports_generation_mode,
+    seedream_model_supports_operation,
+)
 from backend.app.schemas.common import utc_now
 from backend.app.schemas.seedance import (
-    SEEDANCE_DEFAULT_MODEL,
+    seedance_supports_audio_only_reference,
     validate_seedance_reference_counts,
 )
 from backend.app.services.aigc_dag import (
@@ -72,6 +78,7 @@ from backend.app.services.aigc_dag import (
     AigcExecutionPlan,
     AigcPlanAction,
     AigcUpstreamDigest,
+    _image_port_enabled,
     aigc_run_projection_node_ids,
     build_aigc_execution_plan,
     canonical_aigc_input_hash,
@@ -378,6 +385,11 @@ class AigcPipelineRuntime:
         }:
             raise ValueError("AIGC run node is not retryable")
         pipeline = self.repository.get_aigc_pipeline(source.run.pipeline_id)
+        frozen_task = _latest_generation_attempt(source_node)
+        if frozen_task is not None:
+            return await self._submit_frozen_generation_retry(
+                source, source_node, idempotency_key=idempotency_key
+            )
         return await self._submit(
             pipeline,
             definition=source.run.definition_snapshot,
@@ -389,6 +401,97 @@ class AigcPipelineRuntime:
             source_node_id=node_id,
             idempotency_key=idempotency_key,
         )
+
+    async def _submit_frozen_generation_retry(
+        self,
+        source: AigcPipelineRunDetail,
+        source_node: AigcPipelineRunNode,
+        *,
+        idempotency_key: str,
+    ) -> AigcPipelineRunDetail:
+        definition = source.run.definition_snapshot
+        # Walk the original snapshot without applying today's definition migration.
+        children: dict[str, set[str]] = defaultdict(set)
+        parents: dict[str, set[str]] = defaultdict(set)
+        for edge in definition.edges:
+            children[edge.source_node_id].add(edge.target_node_id)
+            parents[edge.target_node_id].add(edge.source_node_id)
+        forced = {source_node.node_id}
+        pending = list(forced)
+        while pending:
+            current = pending.pop()
+            for child in children[current] - forced:
+                forced.add(child)
+                pending.append(child)
+        relevant = set(forced)
+        pending = list(forced)
+        while pending:
+            current = pending.pop()
+            for parent in parents[current] - relevant:
+                relevant.add(parent)
+                pending.append(parent)
+        nodes = []
+        for previous in source.nodes:
+            if previous.node_id in forced:
+                status = AigcRunNodeStatus.IDLE
+                result = AigcTaskResult()
+                error = None
+            elif previous.node_id in relevant:
+                result = previous.result
+                available = (
+                    previous.status in SUCCESS_NODE_STATUSES
+                    and self._result_available(result)
+                )
+                status = (
+                    AigcRunNodeStatus.REUSED
+                    if available
+                    else AigcRunNodeStatus.FAILED
+                )
+                error = (
+                    None
+                    if available
+                    else AigcTaskError(
+                        code="invalid_input",
+                        message=f"Frozen retry dependency is unavailable: {previous.node_id}",
+                        stage="initialization",
+                    )
+                )
+            else:
+                status = AigcRunNodeStatus.IDLE
+                result = AigcTaskResult()
+                error = None
+            nodes.append(
+                AigcPipelineRunNode(
+                    node_id=previous.node_id,
+                    included_in_plan=previous.node_id in relevant,
+                    status=status,
+                    result=result,
+                    error=error,
+                    input_hash=previous.input_hash,
+                    reused_from_task_id=(
+                        (previous.current_task_id or previous.reused_from_task_id)
+                        if status == AigcRunNodeStatus.REUSED
+                        else None
+                    ),
+                )
+            )
+        # A retry replays a task, not a newly validated current configuration.
+        created = self.repository.create_aigc_run(
+            AigcPipelineRun(
+                pipeline_id=source.run.pipeline_id,
+                run_number=1,
+                pipeline_revision=source.run.pipeline_revision,
+                mode=AigcPipelineRunMode.RETRY_NODE,
+                start_node_id=source_node.node_id,
+                source_run_id=source.run.id,
+                source_node_id=source_node.node_id,
+                definition_snapshot=definition,
+                input_snapshot=source.run.input_snapshot,
+            ),
+            idempotency_key=idempotency_key,
+            nodes=nodes,
+        )
+        return await self._start_created_run(created)
 
     async def cancel_run(self, run_id: str) -> AigcPipelineRunDetail:
         detail = self.repository.get_aigc_run(run_id)
@@ -481,13 +584,19 @@ class AigcPipelineRuntime:
             idempotency_key=idempotency_key,
             nodes=run_nodes,
         )
+        return await self._start_created_run(created)
+
+    async def _start_created_run(
+        self,
+        created: AigcPipelineRunDetail,
+    ) -> AigcPipelineRunDetail:
         log_event(
             logger,
             "aigc.run",
             outcome="started",
             pipeline_id=created.run.pipeline_id,
             run_id=created.run.id,
-            operation=persisted_mode.value,
+            operation=created.run.mode.value,
         )
         initialization_error = next(
             (node.error for node in created.nodes if node.error is not None),
@@ -897,21 +1006,29 @@ class AigcPipelineRuntime:
             if not all(item.status in SUCCESS_NODE_STATUSES for item in upstream_nodes):
                 continue
             try:
-                params, upstream_ids = self._resolve_task_params(
-                    node,
-                    incoming[node_id],
-                    node_by_id,
-                    run_node_by_id,
-                    all_edges=detail.run.definition_snapshot.edges,
-                )
-                input_hash = self._hash_resolved_task(
-                    node,
-                    params,
-                    incoming[node_id],
-                    node_by_id,
-                    run_node_by_id,
-                    all_edges=detail.run.definition_snapshot.edges,
-                )
+                frozen_task = self._frozen_retry_task(detail, node_id)
+                if frozen_task is not None:
+                    params = frozen_task.params
+                    upstream_ids = frozen_task.upstream
+                    input_hash = run_node.input_hash
+                    task_type = frozen_task.type
+                else:
+                    params, upstream_ids = self._resolve_task_params(
+                        node,
+                        incoming[node_id],
+                        node_by_id,
+                        run_node_by_id,
+                        all_edges=detail.run.definition_snapshot.edges,
+                    )
+                    input_hash = self._hash_resolved_task(
+                        node,
+                        params,
+                        incoming[node_id],
+                        node_by_id,
+                        run_node_by_id,
+                        all_edges=detail.run.definition_snapshot.edges,
+                    )
+                    task_type = _task_type(node)
                 self.repository.update_aigc_run_node(
                     run_id,
                     node_id,
@@ -923,7 +1040,7 @@ class AigcPipelineRuntime:
                         pipeline_id=detail.run.pipeline_id,
                         run_id=run_id,
                         node_id=node_id,
-                        type=_task_type(node),
+                        type=task_type,
                         params=params,
                         upstream=upstream_ids,
                     ),
@@ -948,6 +1065,24 @@ class AigcPipelineRuntime:
                 task_type=task.type.value,
                 phase="queued",
             )
+
+    def _frozen_retry_task(
+        self,
+        detail: AigcPipelineRunDetail,
+        node_id: str,
+    ) -> AigcPipelineTaskAttempt | None:
+        if (
+            detail.run.mode != AigcPipelineRunMode.RETRY_NODE
+            or detail.run.source_run_id is None
+            or detail.run.source_node_id != node_id
+        ):
+            return None
+        source = self.repository.get_aigc_run(detail.run.source_run_id)
+        source_node = next(
+            (node for node in source.nodes if node.node_id == node_id),
+            None,
+        )
+        return _latest_generation_attempt(source_node) if source_node is not None else None
 
     def _project_modality_nodes(self, run_id: str) -> None:
         detail = self.repository.get_aigc_run(run_id)
@@ -1121,6 +1256,11 @@ class AigcPipelineRuntime:
         asset_ids_by_handle: dict[str, list[str]] = defaultdict(list)
         upstream_ids: list[str] = []
         for edge in edges:
+            if not _image_port_enabled(node, edge.target_handle, output=False):
+                raise AigcResolvedInputError(
+                    "input_not_allowed_for_operation",
+                    f"{edge.target_handle} input is not enabled for {node.config.operation}",
+                )
             source = node_by_id[edge.source_node_id]
             source_run_node = run_node_by_id[source.id]
             upstream_ids.append(source.id)
@@ -1169,7 +1309,7 @@ class AigcPipelineRuntime:
                         values["edit_layer"]
                     )
                     params["edit_layer"] = edit_layer.model_dump(mode="json")
-            else:
+            elif operation == "layer_decomposition":
                 params["source_asset_id"] = asset_ids_by_handle["image"][0]
             _validate_resolved_image_params(params)
         elif isinstance(node, LayerCanvasNode):
@@ -1321,6 +1461,10 @@ class AigcPipelineRuntime:
 
     def _hashable_node_config(self, node: AigcV2Node) -> dict[str, object]:
         config = _normalized_node_config(node)
+        if node.type in {AigcNodeType.TEXT_TO_IMAGE, AigcNodeType.IMAGE_TO_IMAGE}:
+            # Missing mode and explicit basic are equivalent; RGBA stays distinct.
+            if config.get("generation_mode") == "basic":
+                config.pop("generation_mode")
         if not isinstance(node, MultiTrackEditNode):
             return config
         subtitle_digests = []
@@ -2339,15 +2483,29 @@ def _executor_version(node: AigcV2Node) -> str:
 
 
 def _normalized_node_config(node: AigcV2Node) -> dict[str, object]:
-    return node.config.model_dump(
+    config = node.config.model_dump(
         mode="json",
         exclude_none=isinstance(node, VideoEnhancementNode),
     )
+    if node.type in {AigcNodeType.TEXT_TO_IMAGE, AigcNodeType.IMAGE_TO_IMAGE}:
+        config = normalize_aigc_image_generation_config(config, node.type.value)
+        if config["model"] == AIGC_SEEDREAM_55_MODEL:
+            config["background"] = (
+                "transparent" if config["generation_mode"] == "rgba" else "opaque"
+            )
+    if isinstance(node, VideoGenerationNode):
+        if node.config.generation_mode != AigcVideoGenerationMode.MULTIMODAL_REFERENCE:
+            config["task_type"] = "generate"
+        elif node.config.task_type in {"edit", "extend"}:
+            config["duration_seconds"] = -1
+            config["aspect_ratio"] = "adaptive"
+    return config
 
 
 def _task_type(node: AigcV2Node) -> AigcTaskType:
     if isinstance(node, ImageToImageNode):
         return {
+            "text_to_image": AigcTaskType.TEXT_TO_IMAGE,
             "image_to_image": AigcTaskType.IMAGE_TO_IMAGE,
             "image_edit": AigcTaskType.IMAGE_EDIT,
             "layer_decomposition": AigcTaskType.LAYER_DECOMPOSITION,
@@ -2355,12 +2513,49 @@ def _task_type(node: AigcV2Node) -> AigcTaskType:
     return STATIC_TASK_TYPES[node.type.value]
 
 
+def _latest_generation_attempt(
+    node: AigcPipelineRunNode,
+) -> AigcPipelineTaskAttempt | None:
+    return next(
+        (
+            task
+            for task in reversed(node.attempts)
+            if task.type in {
+                AigcTaskType.TEXT_TO_IMAGE,
+                AigcTaskType.IMAGE_TO_IMAGE,
+                AigcTaskType.IMAGE_EDIT,
+                AigcTaskType.LAYER_DECOMPOSITION,
+                AigcTaskType.VIDEO_GENERATION,
+            }
+        ),
+        None,
+    )
+
+
 def _validate_resolved_image_params(params: dict[str, object]) -> None:
     operation = str(params["operation"])
+    model = str(params.get("model") or "")
+    mode = str(params.get("generation_mode", "basic"))
+    if not seedream_model_supports_operation(model, operation):
+        raise ValueError("model_not_supported_for_operation")
+    if not seedream_model_supports_generation_mode(model, operation, mode):
+        raise ValueError("generation_mode_not_supported")
     prompt = str(params.get("prompt") or "").strip()
     if operation != "layer_decomposition" and not prompt:
         raise ValueError(f"{operation} requires a non-empty prompt")
-    if operation == "image_to_image":
+    if operation == "text_to_image":
+        if any(
+            params.get(key)
+            for key in (
+                "image",
+                "reference_asset_ids",
+                "source_asset_id",
+                "edit_image_asset_id",
+                "edit_layer",
+            )
+        ):
+            raise ValueError("text_to_image does not accept image input")
+    elif operation == "image_to_image":
         references = list(params.get("reference_asset_ids") or [])
         if not 1 <= len(references) <= 10:
             raise ValueError("image_to_image requires 1 to 10 reference assets")
@@ -2371,7 +2566,7 @@ def _validate_resolved_image_params(params: dict[str, object]) -> None:
             raise ValueError(
                 "image_edit requires exactly one of edit_image or edit_layer"
             )
-    elif not params.get("source_asset_id"):
+    elif operation == "layer_decomposition" and not params.get("source_asset_id"):
         raise ValueError("layer_decomposition requires a source asset")
 
 
@@ -2668,7 +2863,7 @@ def _validate_resolved_video_params(params: dict[str, object]) -> None:
                 "multimodal_reference requires a prompt or reference asset"
             )
         if (
-            model != SEEDANCE_DEFAULT_MODEL
+            not seedance_supports_audio_only_reference(model)  # type: ignore[arg-type]
             and reference_audios
             and not (reference_images or reference_videos)
         ):

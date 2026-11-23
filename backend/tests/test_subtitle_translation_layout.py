@@ -353,7 +353,7 @@ def test_platform_alias_shares_core_font_rules_and_layout_version():
 
     assert layout is core
     assert layout.compile_subtitle_project is core.compile_subtitle_project
-    assert layout.LAYOUT_VERSION == "single-line-png-text-default-background-v8"
+    assert layout.LAYOUT_VERSION == "single-line-footnote14-right1-v10"
 
 
 def test_explicit_japanese_font_is_preserved():

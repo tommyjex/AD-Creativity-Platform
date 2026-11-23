@@ -3427,13 +3427,14 @@ describe("AIGC editor modes", () => {
 
     expect(screen.getByTestId("aigc-canvas-node-picker")).toBeInTheDocument();
     const search = screen.getByRole("textbox", { name: "搜索节点" });
-    fireEvent.change(search, { target: { value: "text_to_image" } });
+    fireEvent.change(search, { target: { value: "图片生成" } });
     fireEvent.keyDown(search, { key: "Enter" });
 
     expect(store.getState().definition.nodes.at(-1)).toMatchObject({
-      type: "text_to_image",
+      type: "image_to_image",
       custom_name: null,
-      position: { x: 288, y: 272 }
+      position: { x: 288, y: 272 },
+      config: { operation: "text_to_image", generation_mode: "basic" }
     });
     expect(screen.queryByTestId("aigc-canvas-node-picker")).toBeNull();
   });

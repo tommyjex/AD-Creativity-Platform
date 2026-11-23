@@ -176,6 +176,18 @@ class FakeAigcGeneration:
         )
 
 
+@pytest.fixture(autouse=True)
+def decodable_gateway_image_output(test_asset_storage):
+    class ImageDownloader:
+        async def fetch(self, url, *, expected_mime_type=None):
+            output = BytesIO()
+            image_format = "JPEG" if expected_mime_type == "image/jpeg" else "PNG"
+            Image.new("RGB", (512, 512), (20, 40, 60)).save(output, format=image_format)
+            return DownloadedAsset(output.getvalue(), expected_mime_type or "image/png")
+
+    test_asset_storage.downloader = ImageDownloader()
+
+
 class CoordinatedAigcGeneration(FakeAigcGeneration):
     def __init__(self) -> None:
         super().__init__()

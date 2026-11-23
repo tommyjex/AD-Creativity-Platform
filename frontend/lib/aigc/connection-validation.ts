@@ -181,7 +181,7 @@ export function connectionValidationFeedback(
     return `${port?.label ?? "该输入"}不适用于${seedreamImageTitle(target)}模式`;
   }
   if (validationError === "output_not_allowed_for_mode") {
-    return "该输出不适用于当前 Seedream 模式或编辑目标";
+    return "该输出不适用于当前图片生成操作或编辑目标";
   }
   if (validationError === "system_only_output") {
     return "JSON 解析器的 items 输出由系统自动管理，不能手工连接。";

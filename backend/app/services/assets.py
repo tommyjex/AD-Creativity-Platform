@@ -375,6 +375,7 @@ class StoredAssetInput:
     filename: str | None = None
     validate_image_content: bool = False
     detect_image_content: bool = False
+    inspect_image_transparency: bool = False
     expected_image_dimensions: tuple[int, int] | None = None
     naming_context: AigcAssetNamingContext | None = None
 
@@ -965,7 +966,10 @@ class AssetStorageService:
         )
 
         downloaded: list[
-            tuple[StoredAssetInput, DownloadedAsset, tuple[int, int] | None]
+            tuple[
+                StoredAssetInput, DownloadedAsset, tuple[int, int] | None,
+                dict[str, str | bool],
+            ]
         ] = []
         for item in items:
             if not item.source_url:
@@ -980,7 +984,17 @@ class AssetStorageService:
                 expected_mime_type=item.mime_type,
             )
             actual_dimensions = None
-            if item.detect_image_content:
+            image_metadata: dict[str, str | bool] = {}
+            if item.inspect_image_transparency:
+                actual_dimensions, image_metadata = _inspect_generated_image(
+                    content, expected=item.expected_image_dimensions,
+                )
+                if (
+                    (item.metadata or {}).get("generation_mode") == "rgba"
+                    and not image_metadata["has_transparency"]
+                ):
+                    image_metadata["warning"] = "rgba_transparency_unverified"
+            elif item.detect_image_content:
                 with Image.open(BytesIO(content.content)) as image:
                     image.load()
                     detected_mime = {
@@ -999,10 +1013,10 @@ class AssetStorageService:
                 )
             elif item.validate_image_content:
                 _validate_image_content(content)
-            downloaded.append((item, content, actual_dimensions))
+            downloaded.append((item, content, actual_dimensions, image_metadata))
 
         prepared: list[tuple[AssetCreate, bytes]] = []
-        for item, download, actual_dimensions in downloaded:
+        for item, download, actual_dimensions, image_metadata in downloaded:
             source_host = urlsplit(item.source_url or "").hostname
             asset = AssetCreate(
                 project_id=item.project_id,
@@ -1018,6 +1032,7 @@ class AssetStorageService:
                 source_task_id=item.source_task_id,
                 metadata={
                     **(item.metadata or {}),
+                    **image_metadata,
                     **(
                         aigc_output_name_metadata(
                             item.naming_context,
@@ -1075,6 +1090,23 @@ class AssetStorageService:
                 persisted = repository.create_assets(
                     [asset for asset, _ in prepared]
                 )
+                for asset, _ in prepared:
+                    if asset.metadata.get("generation_mode") in {"basic", "rgba"}:
+                        log_event(
+                            logger,
+                            "image.persistence",
+                            outcome="succeeded",
+                            **{
+                                key: asset.metadata[key]
+                                for key in (
+                                    "model", "operation", "generation_mode",
+                                    "background", "format", "has_alpha",
+                                    "has_transparency", "warning", "pipeline_id",
+                                    "run_id", "task_id", "node_id",
+                                )
+                                if key in asset.metadata
+                            },
+                        )
                 log_event(
                     logger,
                     "asset.persistence",
@@ -1097,7 +1129,15 @@ class AssetStorageService:
                 outcome="failed",
                 level=logging.WARNING,
                 operation="provider_transfer",
-                exception=None if any(item.detect_image_content for item in items) else exc,
+                exception=(
+                    None
+                    if any(
+                        item.detect_image_content
+                        or item.inspect_image_transparency
+                        for item in items
+                    )
+                    else exc
+                ),
                 error_type=type(exc).__name__,
             )
             raise
@@ -1770,6 +1810,46 @@ def _copy_allowed_mapping(
     allowed: set[str],
 ) -> dict[str, object]:
     return {key: value[key] for key in allowed if key in value}
+
+
+def _inspect_generated_image(
+    downloaded: DownloadedAsset,
+    *,
+    expected: tuple[int, int] | None,
+) -> tuple[tuple[int, int], dict[str, str | bool]]:
+    try:
+        with Image.open(BytesIO(downloaded.content)) as image:
+            image.load()
+            actual_format = image.format
+            dimensions = image.size
+            has_alpha = "A" in image.getbands() or "transparency" in image.info
+            has_transparency = (
+                has_alpha and image.convert("RGBA").getchannel("A").getextrema()[0] < 255
+            )
+    except (OSError, UnidentifiedImageError, ValueError) as exc:
+        raise GeneratedImageValidationError(
+            "output_image_decode_failed", "Generated image could not be decoded",
+        ) from exc
+    if actual_format != {"image/png": "PNG", "image/jpeg": "JPEG"}.get(
+        downloaded.mime_type,
+    ) or actual_format is None:
+        raise GeneratedImageValidationError(
+            "output_image_decode_failed",
+            "Generated image does not match the declared PNG or JPEG format",
+        )
+    if expected is not None and dimensions != expected:
+        raise GeneratedImageValidationError(
+            "output_dimensions_mismatch",
+            (
+                f"Generated image dimensions {dimensions[0]}x{dimensions[1]} "
+                f"do not match requested {expected[0]}x{expected[1]}"
+            ),
+        )
+    return dimensions, {
+        "format": actual_format.lower(),
+        "has_alpha": has_alpha,
+        "has_transparency": has_transparency,
+    }
 
 
 def _validate_image_content(downloaded: DownloadedAsset) -> None:

@@ -12,9 +12,9 @@ import type { Asset } from "@/lib/api-types";
 import {
   SEEDANCE_ASPECT_RATIOS,
   SEEDANCE_CAPABILITIES,
-  SEEDANCE_DEFAULT_MODEL,
   isSeedanceDurationValid,
   seedanceInputDurationLimit,
+  seedanceSupportsAudioOnlyReference,
   seedanceVideoInputMinimum
 } from "@/lib/seedance";
 
@@ -34,6 +34,7 @@ export interface AigcVideoValidationIssue {
     | "reference_video_required";
   message: string;
   nodeId: string;
+  portId?: string;
 }
 
 export function isVideoPortActive(
@@ -181,8 +182,14 @@ function validateVideoGenerationNode(
   );
   const issue = (
     code: AigcVideoValidationIssue["code"],
-    message: string
-  ): AigcVideoValidationIssue => ({ code, message, nodeId: node.id });
+    message: string,
+    portId?: string
+  ): AigcVideoValidationIssue => ({
+    code,
+    message,
+    nodeId: node.id,
+    ...(portId ? { portId } : {})
+  });
 
   for (const port of registration.inputs) {
     if (
@@ -192,7 +199,8 @@ function validateVideoGenerationNode(
       return [
         issue(
           "input_not_allowed_for_mode",
-          `${port.label}不适用于当前生成模式，请断开对应连线`
+          `${port.label}不适用于当前生成模式，请断开对应连线`,
+          port.id
         )
       ];
     }
@@ -201,7 +209,8 @@ function validateVideoGenerationNode(
       return [
         issue(
           "input_connection_limit_exceeded",
-          `${port.label}最多连接 ${limit} 个素材，当前为 ${counts[port.id]} 个`
+          `${port.label}最多连接 ${limit} 个素材，当前为 ${counts[port.id]} 个`,
+          port.id
         )
       ];
     }
@@ -259,7 +268,7 @@ function validateVideoGenerationNode(
       ];
     }
     if (
-      node.config.model !== SEEDANCE_DEFAULT_MODEL &&
+      !seedanceSupportsAudioOnlyReference(node.config.model) &&
       counts.reference_audios > 0 &&
       counts.reference_images + counts.reference_videos === 0
     ) {

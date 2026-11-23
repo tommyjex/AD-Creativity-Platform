@@ -1114,6 +1114,61 @@ def test_image_config_requires_paired_upstream_bbox_binding() -> None:
         ImageConfig.model_validate({"upstream_bbox": bbox})
 
 
+@pytest.mark.parametrize("target_type", ["text_to_image", "image_to_image"])
+@pytest.mark.parametrize("generation_mode", [None, "basic", "rgba"])
+def test_prompt_optimization_image_generation_mode_compatibility(
+    target_type: str,
+    generation_mode: str | None,
+) -> None:
+    target_config = {
+        "model": "doubao-seedream-5-5-261028",
+        "aspect_ratio": "1:1",
+        "size": "2K",
+        "reference_image_count": 0 if target_type == "text_to_image" else 2,
+    }
+    if target_type == "image_to_image":
+        target_config["operation"] = "image_to_image"
+    if generation_mode is not None:
+        target_config["generation_mode"] = generation_mode
+
+    request = AigcPromptOptimizeRequest(
+        target_node_id="unified-image",
+        target_type=target_type,
+        target_config=target_config,
+        text="  产品主图  ",
+        reference_instructions=["保留商标"] if target_type == "image_to_image" else [],
+    )
+
+    assert request.target_config.generation_mode == (generation_mode or "basic")
+    assert request.text == "  产品主图  "
+    assert request.target_config.reference_image_count == target_config["reference_image_count"]
+    assert request.reference_instructions == (
+        ["保留商标"] if target_type == "image_to_image" else []
+    )
+
+
+def test_prompt_optimization_text_to_image_target_remains_strict() -> None:
+    target_config = {
+        "model": "doubao-seedream-5-5-261028",
+        "generation_mode": "rgba",
+        "aspect_ratio": "1:1",
+        "size": "2K",
+        "reference_image_count": 0,
+    }
+    for invalid in [
+        {"generation_mode": "transparent"},
+        {"reference_image_count": 1},
+        {"background": "transparent"},
+    ]:
+        with pytest.raises(ValidationError):
+            AigcPromptOptimizeRequest(
+                target_node_id="unified-image",
+                target_type="text_to_image",
+                target_config={**target_config, **invalid},
+                text="产品主图",
+            )
+
+
 def test_prompt_optimization_request_validates_structured_content() -> None:
     request = AigcPromptOptimizeRequest(
         target_node_id="image-model",

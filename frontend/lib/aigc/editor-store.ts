@@ -1138,7 +1138,7 @@ function createNode(
   index: number,
   centerPosition?: AigcPoint
 ): AigcV2Node {
-  const nodeType = type;
+  const nodeType = type === "text_to_image" ? "image_to_image" : type;
   const id = `${nodeType}-${createClientId()}`;
   const common = {
     id,
@@ -1257,9 +1257,8 @@ function createNode(
       aspect_ratio: "1:1",
       size: "2K",
       format: "png",
-      ...(nodeType === "image_to_image"
-        ? { operation: AIGC_DEFAULT_IMAGE_OPERATION }
-        : {})
+      operation: AIGC_DEFAULT_IMAGE_OPERATION,
+      generation_mode: "basic"
     }
   } as AigcV2Node;
 }

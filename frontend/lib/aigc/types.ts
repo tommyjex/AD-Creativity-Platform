@@ -3,7 +3,11 @@ import type {
   SeedreamImagePresetSize,
   SeedreamImageSize
 } from "@/lib/aigc/image-dimensions";
-import type { SeedreamModel } from "@/lib/aigc/seedream-models";
+import type {
+  SeedreamGenerationMode,
+  SeedreamModel,
+  SeedreamOperation
+} from "@/lib/aigc/seedream-models";
 import type {
   SeedanceAspectRatio,
   SeedanceModel,
@@ -143,10 +147,8 @@ export type AigcImagePresetSize = SeedreamImagePresetSize;
 export type AigcImageSize = SeedreamImageSize;
 export type AigcImageToImageSize = "auto" | AigcImageSize;
 export type AigcImageFormat = "png" | "jpeg";
-export type AigcImageOperation =
-  | "image_to_image"
-  | "image_edit"
-  | "layer_decomposition";
+export type AigcImageOperation = SeedreamOperation;
+export type AigcImageGenerationMode = SeedreamGenerationMode;
 export type AigcPromptOptimizationMode =
   | "llm"
   | "text_to_image"
@@ -269,6 +271,7 @@ export type AigcPromptOptimizeRequest =
       target_type: "text_to_image";
       target_config: {
         model: string;
+        generation_mode?: AigcImageGenerationMode;
         aspect_ratio: AigcImageAspectRatio;
         size: AigcImageSize;
         reference_image_count: 0;
@@ -283,6 +286,7 @@ export type AigcPromptOptimizeRequest =
       target_config: {
         model: string;
         operation: AigcImageOperation;
+        generation_mode?: AigcImageGenerationMode;
         aspect_ratio: AigcImageAspectRatio;
         size: AigcImageToImageSize;
         reference_image_count: number;
@@ -380,6 +384,7 @@ export interface ImageModelConfig {
   aspect_ratio: AigcImageAspectRatio;
   size: AigcImageSize;
   format: AigcImageFormat;
+  generation_mode?: AigcImageGenerationMode;
 }
 
 export interface ImageToImageConfig extends Omit<ImageModelConfig, "size"> {

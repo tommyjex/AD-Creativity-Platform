@@ -6,6 +6,7 @@ import hashlib
 from importlib import metadata
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import sys
 import tarfile
@@ -13,8 +14,8 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.3.8"
-LAYOUT_VERSION = "single-line-png-text-default-background-v8"
+VERSION = "0.3.11"
+LAYOUT_VERSION = "single-line-footnote14-right1-v10"
 ENCODING_POLICY_VERSION = "configurable-crf-h264-v3"
 DICTIONARY_VERSION = "tineco-names-20261116-v1"
 
@@ -209,6 +210,32 @@ def verify_policy(font_dir):
                 for role in ("headline", "body", "footnote"):
                     assert ids[("product", background, panel, role)] != ids[("unboxing", background, panel, role)]
                     assert ids[(None, background, panel, role)] == ids[("unboxing", background, panel, role)]
+        for width in (1080, 1280, 1920, 2048):
+            for mode in ("png", "text"):
+                for mixed in (False, True):
+                    note = {
+                        **base, "visual_role": "footnote", "alignment": "center",
+                        "bbox_normalized": [480, 969, 999, 999],
+                        "product_names_enabled": mixed,
+                    }
+                    compiled = layout.compile_subtitle_project(
+                        [note], {**video, "width": width, "render_mode": mode,
+                                 "video_category": "product"})
+                    summary = compiled["layouts"]["sample"]
+                    box = summary["render_bbox_pixels"]
+                    assert box[0] == math.ceil(width * 0.04)
+                    assert box[2] == width - math.ceil(width * 0.01)
+                    assert summary["alignment"] == "right"
+                    assert summary["effective_font_size_px"] == 24
+                    element = compiled["project"]["track"][1][0]
+                    if mode == "text":
+                        assert element["align_type"] == 2
+                    else:
+                        layer = compiled["layers"][summary["render_layer_asset_id"]]
+                        png = Image.open(BytesIO(layer["content"]))
+                        ink = png.getchannel("A").getbbox()
+                        assert ink and 0 <= png.width - ink[2] <= 8
+                    cases += 1
         return {
             "policy_cases": cases, "category_cache_isolation": True,
             "nonheadline_text_bold": True, "image_has_no_bold": True,
@@ -221,6 +248,7 @@ def verify_policy(font_dir):
                 for path in fonts.values()
             },
             "real_model_called": False, "real_mediakit_called": False,
+            "bottom_footnote_auto_right": True, "footnote_right_margin_ratio": 0.01,
         }
     finally:
         layout.httpx.Client = original_client

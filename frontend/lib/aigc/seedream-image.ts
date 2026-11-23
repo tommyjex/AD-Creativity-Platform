@@ -5,7 +5,11 @@ import {
   normalizeSeedreamImageSize
 } from "@/lib/aigc/image-dimensions";
 import {
-  SEEDREAM_DEFAULT_MODEL,
+  SEEDREAM_PRO_MODEL,
+  isSeedreamGenerationMode,
+  isSeedreamModel,
+  isSeedreamOperation,
+  seedreamModelSupportsGenerationMode,
   seedreamModelSupportsOperation
 } from "@/lib/aigc/seedream-models";
 import type {
@@ -40,6 +44,7 @@ export interface AigcSeedreamValidationIssue {
 }
 
 const OPERATION_LABELS: Record<AigcImageOperation, string> = {
+  text_to_image: "文生图",
   image_to_image: "图生图",
   image_edit: "图片编辑",
   layer_decomposition: "图层拆分"
@@ -52,6 +57,7 @@ export function seedreamImageOperation(
 }
 
 export function seedreamImageTitle(node: SeedreamImageNode): string {
+  // Operation label for validation; canvas titles belong to node-display-name.
   return OPERATION_LABELS[seedreamImageOperation(node)];
 }
 
@@ -69,10 +75,16 @@ export function normalizeSeedreamImageConfig(
   config: ImageToImageConfig,
   previousOperation?: AigcImageOperation
 ): ImageToImageConfig {
-  const operation = config.operation ?? "image_to_image";
+  const operation = config.operation === undefined ? "image_to_image" : config.operation;
+  const requestedMode = config.generation_mode === undefined
+    ? "basic" : config.generation_mode;
+  if (!isSeedreamOperation(operation) || !isSeedreamModel(config.model) ||
+      !isSeedreamGenerationMode(requestedMode)) {
+    throw new Error("invalid image generation config");
+  }
   const model = seedreamModelSupportsOperation(config.model, operation)
     ? config.model
-    : SEEDREAM_DEFAULT_MODEL;
+    : SEEDREAM_PRO_MODEL;
   let size: AigcImageToImageSize = config.size;
 
   if (
@@ -88,16 +100,21 @@ export function normalizeSeedreamImageConfig(
     !isSeedreamImagePresetSize(size)
   ) {
     size = "2K";
-  } else if (operation === "image_to_image") {
+  } else if (operation === "image_to_image" || operation === "text_to_image") {
     size =
       size === "auto" ? "2K" : normalizeSeedreamImageSizeForStorage(size);
   }
 
+  const generationMode = seedreamModelSupportsGenerationMode(
+    model, operation, requestedMode
+  ) ? requestedMode : "basic";
   return {
     ...config,
     model,
     operation,
-    size
+    size,
+    generation_mode: generationMode,
+    format: generationMode === "rgba" ? "png" : config.format
   } as ImageToImageConfig;
 }
 
@@ -130,6 +147,7 @@ export function isSeedreamImageInputActive(
   edges: readonly AigcEdge[]
 ): boolean {
   const operation = seedreamImageOperation(node);
+  if (operation === "text_to_image") return portId === "prompt";
   if (operation === "image_to_image") {
     return portId === "image" || portId === "prompt";
   }
@@ -155,7 +173,9 @@ export function isSeedreamImageOutputActive(
   edges: readonly AigcEdge[]
 ): boolean {
   const operation = seedreamImageOperation(node);
-  if (operation === "image_to_image") return portId === "image";
+  if (operation === "text_to_image" || operation === "image_to_image") {
+    return portId === "image";
+  }
   if (operation === "layer_decomposition") return portId === "layers";
   const target = seedreamImageEditTarget(node, edges);
   return (
@@ -317,6 +337,11 @@ function validateSeedreamImageNode(
   }
 
   const operation = seedreamImageOperation(node);
+  if (operation === "text_to_image") {
+    return counts.prompt === 0
+      ? [issue("required_input_missing", "文生图模式必须连接提示词")]
+      : [];
+  }
   if (operation === "image_to_image") {
     if (counts.image === 0) {
       return [issue("required_input_missing", "图生图模式必须连接至少一张图片")];
@@ -361,7 +386,8 @@ function validateSeedreamImageNodeSize(
   if (node.type === "image_to_image") {
     const operation = seedreamImageOperation(node);
     if (
-      (operation === "image_to_image" && size === "auto") ||
+      ((operation === "image_to_image" || operation === "text_to_image") &&
+        size === "auto") ||
       (operation === "image_edit" && !isSeedreamImagePresetSize(size)) ||
       (operation === "layer_decomposition" &&
         size !== "auto" &&

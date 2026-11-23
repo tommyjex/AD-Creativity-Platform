@@ -1,6 +1,47 @@
 # Versioned subtitle backend dependency
 
-`video_subtitle_grounding-0.3.8-py3-none-any.whl` 是平台使用的固定版本 Python 包，源码由独立 `video-subtitle-grounding` 仓库维护。wheel 是部署所需发布产物，应随平台适配层一起发布。此前所有发布包继续保留，回滚时同步恢复对应平台适配层。
+`video_subtitle_grounding-0.3.11-py3-none-any.whl` 是平台使用的固定版本 Python 包，源码由独立 `video-subtitle-grounding` 仓库维护。wheel 是部署所需发布产物，应随平台适配层一起发布。此前所有发布包继续保留，回滚时同步恢复对应平台适配层。
+
+## 0.3.11 底部脚注右对齐与 1% 右侧留白
+
+底部脚注自动右对齐，识别结果的对齐值不再决定自动排版；有效的人工 `style.alignment` 仍优先。左侧安全边距保持 4%，右侧改为 1%，向上取整；1920px 输出的完整安全区域为 x=77..1900。普通 PNG、混合字体、原生 Text 及 PNG 物化失败后的 Text 回退共用规则，保留邻居避让、14px 下限和 24px 目标。排版版本为 `single-line-footnote14-right1-v10`，已有成片需要重新计算并压制。
+
+- Wheel SHA256：`d229d31eeb74bc74a1dda69473cc16d74e3a49993830ff2aa165244959de2ab8`。
+- Sdist / 源码归档 SHA256：`4c6b0d8b4fe2f93e720d6a70822e10d5ad09e2bc1caa8134592cbdd09a3b0b85`。
+- 源码归档：`exports/video-subtitle-grounding-0.3.11-source.tar.gz`，与 sdist 字节一致。
+- 从 `/tmp/subtitle-right-align-release/source` 快照构建 sdist，再从 sdist 构建 wheel；保留 39 个旧包产物。相对 0.3.10 仅包版本、普通排版、混合字体排版三个 Python 模块变化。
+- 共享源码全量 1007 项、安装包平台字幕回归 646 项通过；本地及隔离安装验证各通过 529 项实际字体策略用例，源码、wheel、sdist 与安装内容一致。
+- 真实工作区 39 条有效字幕只读重放，5 条脚注全部右对齐；三条 237 字符脚注从 14px 提升至 15px，36 字符和 142 字符脚注保持 24px，文字及时间完整。对比图为 `exports/subtitle-footnote-right-align-comparison.png`，属于本地字体渲染对比，不代表供应商成片。
+- 前端自动选项改为“自动 · 按字幕位置”，无效对齐提示使用自动对齐文案；120 项相关 Vitest、TypeScript 与改动文件 ESLint 通过。
+- Playwright 桌面、平板、手机各 creator/viewer 共 6 场景通过，验证自动选项文案、视频原生控件、无横向溢出及只读/忙碌保护。本地后端按保存命令加载 0.3.11，启动完成、`/health` 返回 200/ok；继续执行时再次核对 23 个模块及发布产物 SHA256 一致。
+
+本轮没有调用真实模型或 MediaKit。实施与验证记录见 `.trae/documents/subtitle-footnote-right-align-plan.md`。
+
+## 0.3.10 脚注可读下限与整行安全区域
+
+底部脚注使用左右各 4% 的安全区域；普通文字、PNG 和产品混合字体拟合后的字号均不低于 14px。目标字号仍为 24px，并保留邻居避让、完整单行文本与原时间；空间不足时使用已有可定位排版错误。排版版本为 `single-line-footnote14-fullwidth-v9`，已有成片需要重新计算并压制。
+
+- Wheel SHA256：`88d43c40dadd5ed3c0edc991bf4c7767477b9d2f77940d813150d0373f92967a`。
+- Sdist / 源码归档 SHA256：`5caab727dd3e0fe5e1d1c6b47103f495c49b9261cf27edcae5f08ba174caa0fb`。
+- 源码归档：`exports/video-subtitle-grounding-0.3.10-source.tar.gz`，与 sdist 字节一致。
+- 在 `/tmp/subtitle-footnote14-release/` 从源码快照先构建 sdist，再从 sdist 构建 wheel，保留旧发布产物。
+- 对比 0.3.9，排版与版本模块更新，并保留源仓库已有提示词“严格沿用原规范”至“严格沿用规范”的措辞修改；JSON Schema、编码与供应商接口契约保持。
+- 安装后共享包 924 项、平台字幕回归 694 项、前端相关 Vitest 125 项通过；TypeScript、ESLint、Ruff 致命规则、编译、差异与发布内容一致性检查通过。
+- 实际工作区全部 39 条字幕只读重放：三条 237 字符脚注从 10/10/8px 提升至 14px，PNG/Text 均完整容纳在 x=77..1843 的 1766px 安全区域；142 字符混合字体脚注提升至 24px。对比图为 `exports/subtitle-footnote14-comparison.png`。
+- 浏览器桌面/平板/手机与 creator/viewer 共 6 场景通过。确认活动任务为 0 后本地后端重载，`/health` 返回 200/ok；本轮未执行真实模型或 MediaKit 调用，未提交、推送或生产部署。
+
+## 0.3.9 小字与贴边字幕识别提示词
+
+当前提取 VLM 提示词原文追加“小字与贴边字幕的强制检查流程”，逐镜头复查整条下边缘、四周、底部 15% 及最后 5%，将小号说明、限定条件与广告脚注独立作为 footnote 输出，保留真实可见文字、单行紧框和独立时间区间。
+
+- Wheel SHA256：`9217f2144c8535eee04b64ae26c4e197fab70c5d90cc24ec83fa12fc1251c17f`。
+- Sdist / 源码归档 SHA256：`68f90ab189cf7485209b372ac38c40af6d70bd2132a2ffc9525552b401af3eee`。
+- 源码归档：`exports/video-subtitle-grounding-0.3.9-source.tar.gz`，与 sdist 字节一致。
+- 构建目录：`/tmp/subtitle-smalltext-039/`，从临时源码快照先构建 sdist，再从 sdist 构建 wheel，未修改源仓库 egg-info 或旧发布产物。
+- 对比 0.3.8 的 23 个 Python 模块，仅 provider 提示词和包版本变化；JSON Schema、旧冻结品牌策略提示词、排版和编码策略保持。
+- 安装 wheel 后的平台提取/校验/品牌回归 167 项、共享包提取/契约/品牌回归 84 项及版本/排版策略检查 1 项通过（共 252 项）；23 个安装模块与 wheel 字节一致。Ruff 致命规则、编译与差异检查通过。
+
+提示词更新已安装到本地 `.venv`；只读确认 tool/pipeline/generation 的 queued/running 任务均为 0 后，本地后端按原启动参数重载（PID 98232），`/health` 返回 200/ok。离线 SDK 请求测试确认发送当前提示词，但不证明实际小字识别质量。本轮未执行真实模型或 MediaKit 调用、提交、推送或生产部署。
 
 ## 0.3.8 接口默认底色与可配置 CRF
 

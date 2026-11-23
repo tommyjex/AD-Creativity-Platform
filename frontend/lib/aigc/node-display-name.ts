@@ -1,5 +1,4 @@
 import { AIGC_NODE_REGISTRY_BY_TYPE } from "@/lib/aigc/node-registry";
-import { seedreamImageTitle } from "@/lib/aigc/seedream-image";
 import type { AigcV2Node } from "@/lib/aigc/types";
 
 const MODALITY_NODE_BASE_NAMES = {
@@ -22,8 +21,8 @@ export function aigcNodeBaseDisplayName(node: AigcV2Node): string {
       node.type as keyof typeof MODALITY_NODE_BASE_NAMES
     ];
   }
-  if (node.type === "image_to_image") {
-    return seedreamImageTitle(node);
+  if (node.type === "image_to_image" || node.type === "text_to_image") {
+    return "图片生成";
   }
   return AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.label ?? node.type;
 }

@@ -4,6 +4,7 @@ import {
   type AigcBboxPromptReference,
   type AigcPipelineDefinitionV2
 } from "@/lib/aigc/types";
+import { normalizeAigcImageGenerationDraftConfig } from "@/lib/aigc/image-generation-contract";
 
 const LEGACY_MODALITY_TYPES = new Set([
   "text_input",
@@ -387,6 +388,17 @@ function normalizeNode(
   const config = node.config ?? {};
   const migrated = structuredClone(node);
   migrated.custom_name = normalizeCustomName(node.custom_name);
+
+  if (type === "text_to_image" || type === "image_to_image") {
+    try {
+      migrated.config = normalizeAigcImageGenerationDraftConfig(config, type);
+      migrated.type = "image_to_image";
+    } catch (error) {
+      throw new AigcDefinitionMigrationError(
+        error instanceof Error ? error.message : "invalid image config"
+      );
+    }
+  }
 
   if (version === 2) {
     if (type === "text") migrated.config = normalizeTextConfig(config, undefined);

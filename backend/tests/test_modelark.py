@@ -7,12 +7,13 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
 
 import backend.app.services.modelark as modelark_module
+import backend.app.services.prompt_optimization as prompt_optimization_module
 from backend.app.core.config import Settings
 from backend.app.core.logging import JsonStdoutFormatter
 from backend.app.core.tls_logging import TlsLogHandler
@@ -2432,6 +2433,157 @@ def test_aigc_prompt_optimizer_uses_seedream_json_protocol() -> None:
     assert call["text"] == {"format": {"type": "json_object"}}
     assert call["input"][0]["content"][0]["text"] == load_seedream_image_prompt()
     assert "canonical_anchors" not in call["input"][1]["content"][0]["text"]
+
+
+def _image_mode_prompt_request(
+    target_type: str,
+    generation_mode: str | None,
+    reference_image_count: int = 2,
+) -> AigcPromptOptimizeRequest:
+    return AigcPromptOptimizeRequest(
+        target_node_id="unified-image",
+        target_type=target_type,
+        target_config={
+            "model": (
+                "doubao-seedream-5-5-261028"
+                if generation_mode == "rgba"
+                else "doubao-seedream-5-0-pro-260628"
+            ),
+            **({"operation": target_type} if target_type == "image_to_image" else {}),
+            **({"generation_mode": generation_mode} if generation_mode else {}),
+            "aspect_ratio": "1:1",
+            "size": "2K",
+            "reference_image_count": (
+                reference_image_count if target_type == "image_to_image" else 0
+            ),
+        },
+        text="  生成红色产品主图  ",
+        optimization_direction="保留品牌与构图",
+        reference_instructions=(
+            ["  保留参考图1的主体  ", "参考图2<bbox>10 20 30 40</bbox>"][:reference_image_count]
+            if target_type == "image_to_image"
+            else []
+        ),
+    )
+
+
+@pytest.mark.parametrize("target_type", ["text_to_image", "image_to_image"])
+@pytest.mark.parametrize("generation_mode", [None, "basic", "rgba"])
+def test_real_prompt_optimizer_captures_image_mode_context_without_generation(
+    target_type: str,
+    generation_mode: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = _image_mode_prompt_request(target_type, generation_mode)
+    before = request.model_dump(mode="json")
+    helper = Mock(
+        wraps=prompt_optimization_module.build_image_prompt_optimization_context
+    )
+    monkeypatch.setattr(
+        prompt_optimization_module, "build_image_prompt_optimization_context", helper
+    )
+    output = {
+        "generation_type": "文生图" if target_type == "text_to_image" else "参考图生图",
+        "optimized_text": "生成清晰的红色产品主图。",
+        "optimization_explanation": "明确了主体。",
+    }
+    client = FakeArkClient(
+        response_responses=[
+            FakeRawResponse(
+                {"output": [{"content": [{"text": json.dumps(output, ensure_ascii=False)}]}]}
+            )
+        ]
+    )
+    source_url = (
+        "https://assets.example.com/ordinary-reference.jpg?signature=secret"
+        if target_type == "image_to_image"
+        else None
+    )
+
+    result = asyncio.run(
+        ModelArkGenerationService(
+            adapter=BytePlusModelArkAdapter(_settings(), client=client)
+        ).optimize_aigc_prompt(request, source_image_url=source_url)
+    )
+
+    helper.assert_called_once_with(request, has_source_image=source_url is not None)
+    assert len(client.responses.raw_calls) == 1
+    call = client.responses.raw_calls[0]
+    assert call["model"] == _settings().ark_text_model
+    assert call["text"] == {"format": {"type": "json_object"}}
+    assert call["input"][0]["content"][0]["text"] == load_seedream_image_prompt()
+    user_content = call["input"][1]["content"]
+    context = json.loads(user_content[0]["text"].split("\n", 1)[1])
+    assert context["target_config"] == before["target_config"]
+    assert context["current_text"] == before["text"]
+    assert context["reference_instructions"] == before["reference_instructions"]
+    assert context["optimization_direction"] == before["optimization_direction"]
+    assert context["has_source_image"] == (source_url is not None)
+    if generation_mode == "rgba":
+        goal = context["image_generation_goal"]
+        assert goal["operation"] == target_type
+        assert goal["background"] == "transparent"
+        assert goal["output_format"] == "png"
+        assert "RGBA 透明背景" in user_content[0]["text"]
+        if target_type == "image_to_image":
+            assert "普通参考图无需透明通道" in goal["guidance"]
+    else:
+        assert "image_generation_goal" not in context
+    if source_url:
+        assert [item["type"] for item in user_content] == ["input_text", "input_image"]
+        assert user_content[1]["image_url"] == source_url
+        assert source_url not in user_content[0]["text"]
+    else:
+        assert [item["type"] for item in user_content] == ["input_text"]
+    assert result.optimized_text == output["optimized_text"]
+    assert result.optimized_reference_instructions == before["reference_instructions"]
+    assert request.model_dump(mode="json") == before
+    assert client.images.calls == []
+    assert client.chat.completions.calls == []
+
+
+@pytest.mark.parametrize("target_type", ["text_to_image", "image_to_image"])
+@pytest.mark.parametrize("generation_mode", [None, "basic", "rgba"])
+@pytest.mark.parametrize("reference_image_count", [1, 2])
+def test_mock_prompt_optimizer_consumes_same_image_mode_context(
+    target_type: str,
+    generation_mode: str | None,
+    reference_image_count: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = _image_mode_prompt_request(
+        target_type, generation_mode, reference_image_count
+    )
+    before = request.model_dump(mode="json")
+    helper = Mock(
+        wraps=prompt_optimization_module.build_image_prompt_optimization_context
+    )
+    monkeypatch.setattr(
+        prompt_optimization_module, "build_image_prompt_optimization_context", helper
+    )
+    source_url = "https://example.com/reference.jpg" if target_type == "image_to_image" else None
+    adapter = MockModelArkAdapter(_settings())
+    generate_image = AsyncMock(side_effect=AssertionError("must not generate images"))
+    monkeypatch.setattr(adapter, "generate_project_image", generate_image)
+
+    result = asyncio.run(
+        ModelArkGenerationService(adapter=adapter).optimize_aigc_prompt(
+            request, source_image_url=source_url
+        )
+    )
+
+    helper.assert_called_once_with(request, has_source_image=source_url is not None)
+    if generation_mode == "rgba":
+        assert "RGBA 透明背景 PNG" in result.optimized_text
+        assert result.generation_type == (
+            "文生图" if target_type == "text_to_image" else "参考图生图"
+        )
+    else:
+        assert "RGBA" not in result.optimized_text
+    assert request.text.strip() in result.optimized_text
+    assert result.optimized_reference_instructions == before["reference_instructions"]
+    assert request.model_dump(mode="json") == before
+    generate_image.assert_not_awaited()
 
 
 def test_aigc_prompt_optimizer_accepts_multi_reference_generation_type() -> None:

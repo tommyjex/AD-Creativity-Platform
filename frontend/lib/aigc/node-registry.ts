@@ -20,14 +20,14 @@ import { AIGC_DEFAULT_VIDEO_ENHANCEMENT_CONFIG } from "@/lib/aigc/video-enhancem
 import { AIGC_DEFAULT_VIDEO_FACE_BLUR_CONFIG } from "@/lib/aigc/video-face-blur";
 import { AIGC_DEFAULT_MULTI_TRACK_EDIT_CONFIG } from "@/lib/aigc/multitrack";
 import {
-  SEEDREAM_DEFAULT_MODEL,
+  SEEDREAM_NEW_NODE_DEFAULT_MODEL,
   SEEDREAM_MODELS
 } from "@/lib/aigc/seedream-models";
 
 export const AIGC_DEFAULT_TEXT_MODEL = "doubao-seed-evolving";
-export const AIGC_DEFAULT_IMAGE_MODEL = SEEDREAM_DEFAULT_MODEL;
+export const AIGC_DEFAULT_IMAGE_MODEL = SEEDREAM_NEW_NODE_DEFAULT_MODEL;
 export const AIGC_DEFAULT_JSON_PATH = "$.items";
-export const AIGC_DEFAULT_IMAGE_OPERATION = "image_to_image" as const;
+export const AIGC_DEFAULT_IMAGE_OPERATION = "text_to_image" as const;
 export const AIGC_DEFAULT_VIDEO_CONFIG: VideoGenerationConfig = {
   model: SEEDANCE_DEFAULT_MODEL,
   generation_mode: "text_to_video",
@@ -98,7 +98,7 @@ const AIGC_MODEL_CONTROL_NODE_REGISTRY = [
   },
   {
     type: "text_to_image",
-    label: "文生图",
+    label: "图片生成",
     category: "model",
     executable: true,
     inputs: [port("prompt", "提示词", "text")],
@@ -107,7 +107,7 @@ const AIGC_MODEL_CONTROL_NODE_REGISTRY = [
   },
   {
     type: "image_to_image",
-    label: "Seedream 图片模型",
+    label: "图片生成",
     category: "model",
     executable: true,
     inputs: [
@@ -331,7 +331,9 @@ export const AIGC_V2_NODE_REGISTRY = [
 ] as const satisfies readonly AigcV2NodeRegistryItem[];
 
 export const AIGC_NODE_REGISTRY = AIGC_V2_NODE_REGISTRY;
-export const AIGC_EDITOR_NODE_REGISTRY = AIGC_V2_NODE_REGISTRY;
+export const AIGC_EDITOR_NODE_REGISTRY = AIGC_V2_NODE_REGISTRY.filter(
+  (item) => item.type !== "text_to_image"
+);
 
 export const AIGC_NODE_REGISTRY_BY_TYPE = new Map<
   string,

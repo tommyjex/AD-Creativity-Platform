@@ -409,7 +409,7 @@ describe("AIGC image nodes", () => {
       node: AigcV2Node;
     }> = [
       {
-        label: "图生图",
+        label: "图片生成",
         node: {
           id: "image-model",
           type: "image_to_image",
@@ -529,11 +529,11 @@ describe("AIGC image nodes", () => {
     secondImageView.unmount();
 
     const secondModelView = renderNode(secondModel);
-    expect(screen.getByTestId("aigc-node-title")).toHaveTextContent("图生图2");
+    expect(screen.getByTestId("aigc-node-title")).toHaveTextContent("图片生成2");
     secondModelView.unmount();
 
     renderNode(editModel);
-    expect(screen.getByTestId("aigc-node-title")).toHaveTextContent("图片编辑");
+    expect(screen.getByTestId("aigc-node-title")).toHaveTextContent("图片生成3");
   });
 
   it("keeps an accessible modality name stable after dragging and renumbers it after deletion", () => {
@@ -1815,7 +1815,7 @@ describe("AIGC image nodes", () => {
 
     expect(screen.getByText("参考图 3/10")).toBeInTheDocument();
     expect(
-      screen.getByText("图生图 · doubao-seedream-5-0-pro-260628 · 2K")
+      screen.getByText("图生图 · 基础生图 · doubao-seedream-5-0-pro-260628 · 2K")
     ).toBeInTheDocument();
     expect(screen.getByLabelText("图片输入")).toHaveAttribute(
       "title",
@@ -2314,7 +2314,8 @@ describe("AIGC image nodes", () => {
     });
     renderNode(node);
 
-    expect(screen.getByText("图片编辑")).toBeInTheDocument();
+    expect(screen.getByText("图片生成")).toBeInTheDocument();
+    expect(screen.getByText("图片编辑 · doubao-seedream-5-0-pro-260628 · 2K")).toBeInTheDocument();
     expect(screen.queryByLabelText("图片输入")).toBeNull();
     expect(screen.queryByLabelText("编辑图片输入")).toBeNull();
     expect(

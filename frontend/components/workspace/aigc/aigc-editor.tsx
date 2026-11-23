@@ -50,6 +50,7 @@ import {
   useState
 } from "react";
 import {
+  AIGC_RGBA_PREVIEW_STYLE,
   AigcFlowNodeCard,
   type AigcFlowNode
 } from "@/components/workspace/aigc/aigc-flow-node";
@@ -134,6 +135,8 @@ export {
   isValidAigcConnection
 } from "@/lib/aigc/connection-validation";
 import {
+  aigcImageTransparencyWarning,
+  isAigcRgbaImageAsset,
   getAigcAudioDownload,
   getAigcImageDownload,
   getAigcSubtitleDownload,
@@ -168,8 +171,10 @@ import {
 import {
   SEEDREAM_MODELS,
   seedreamModelOptions,
+  seedreamModelSupportsGenerationMode,
   type SeedreamModel
 } from "@/lib/aigc/seedream-models";
+import type { ImageToImageConfig } from "@/lib/aigc/types";
 import {
   isVideoEdgeIncompatible,
   seedancePromptLengthWarning,
@@ -1932,7 +1937,7 @@ function NodeCustomNameField({ node }: { node: AigcV2Node }) {
   );
 }
 
-function NodeConfig({
+export function NodeConfig({
   mode,
   node,
   runDetail
@@ -2003,7 +2008,7 @@ function NodeConfig({
     );
   }
   if (node.type === "video_generation") {
-    return <VideoGenerationConfig displayName={displayName} node={node} />;
+    return <VideoGenerationConfig displayName={displayName} key={node.id} node={node} />;
   }
   if (node.type === "video_enhancement") {
     return <VideoEnhancementConfig displayName={displayName} node={node} />;
@@ -2021,7 +2026,7 @@ function NodeConfig({
     );
   }
   if (node.type === "image_to_image") {
-    return <SeedreamImageConfig displayName={displayName} node={node} />;
+    return <SeedreamImageConfig displayName={displayName} key={node.id} node={node} />;
   }
   if (node.type === "text_to_image") {
     return (
@@ -2157,12 +2162,13 @@ const SEEDREAM_IMAGE_OPERATION_OPTIONS: {
   label: string;
   value: AigcImageOperation;
 }[] = [
+  { label: "文生图", value: "text_to_image" },
   { label: "图生图", value: "image_to_image" },
   { label: "图片编辑", value: "image_edit" },
   { label: "图层拆分", value: "layer_decomposition" }
 ];
 
-function SeedreamImageConfig({
+export function SeedreamImageConfig({
   displayName,
   node
 }: {
@@ -2172,6 +2178,29 @@ function SeedreamImageConfig({
   const update = useAigcEditorStore((state) => state.updateNodeConfig);
   const definition = useAigcEditorStore((state) => state.definition);
   const operation = node.config.operation ?? "image_to_image";
+  const generationMode = node.config.generation_mode ?? "basic";
+  const isGeneration = operation === "text_to_image" || operation === "image_to_image";
+  const rgbaSupported = seedreamModelSupportsGenerationMode(
+    node.config.model, operation, "rgba"
+  );
+  const [switchMessage, setSwitchMessage] = useState<string | null>(null);
+  function changeConfig(config: ImageToImageConfig) {
+    const next = normalizeSeedreamImageConfig(config, operation);
+    const messages: string[] = [];
+    if (generationMode === "rgba" && next.generation_mode !== "rgba") {
+      messages.push("生图模式已恢复基础生图。");
+    }
+    if (next.model !== config.model) {
+      messages.push("当前模型不支持该操作，已切换为 Seedream 5.0 Pro。");
+    }
+    if (next.size !== config.size) {
+      messages.push(`尺寸已适配为 ${next.size}。`);
+    }
+    setSwitchMessage(messages.length
+      ? `${messages.join("")}提示词和连线已保留，未触发生成。`
+      : null);
+    update(node.id, next);
+  }
   const selectedModel = SEEDREAM_MODELS.find(
     (model) => model.id === node.config.model
   );
@@ -2196,7 +2225,7 @@ function SeedreamImageConfig({
           <Label>操作模式</Label>
           <div
             aria-label="操作模式"
-            className="mt-1.5 grid grid-cols-3 rounded-md border border-input bg-muted/40 p-0.5"
+            className="mt-1.5 grid grid-cols-2 rounded-md border border-input bg-muted/40 p-0.5 sm:grid-cols-4"
             role="group"
           >
             {SEEDREAM_IMAGE_OPERATION_OPTIONS.map((option) => (
@@ -2209,18 +2238,9 @@ function SeedreamImageConfig({
                     : "text-muted-foreground hover:text-foreground"
                 )}
                 key={option.value}
-                onClick={() =>
-                  update(
-                    node.id,
-                    normalizeSeedreamImageConfig(
-                      {
-                        ...node.config,
-                        operation: option.value
-                      },
-                      operation
-                    )
-                  )
-                }
+                onClick={() => changeConfig({
+                  ...node.config, operation: option.value
+                })}
                 type="button"
               >
                 {option.label}
@@ -2231,7 +2251,7 @@ function SeedreamImageConfig({
         <SelectField
           label="模型"
           onChange={(value) =>
-            update(node.id, {
+            changeConfig({
               ...node.config,
               model: value as SeedreamModel
             })
@@ -2239,12 +2259,42 @@ function SeedreamImageConfig({
           options={seedreamModelOptions(operation)}
           value={node.config.model}
         />
+        {isGeneration ? (
+          <div>
+            <Label>生图模式</Label>
+            <div aria-label="生图模式" className="mt-1.5 grid grid-cols-2 gap-1" role="group">
+              {(["basic", "rgba"] as const).map((mode) => (
+                <button
+                  aria-pressed={generationMode === mode}
+                  className={cn(
+                    "rounded-md border border-input px-2 py-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    generationMode === mode ? "bg-muted text-primary" : "text-muted-foreground"
+                  )}
+                  disabled={mode === "rgba" && !rgbaSupported}
+                  key={mode}
+                  onClick={() => changeConfig({ ...node.config, generation_mode: mode })}
+                  type="button"
+                >
+                  {mode === "rgba" ? "RGBA 生图" : "基础生图"}
+                </button>
+              ))}
+            </div>
+            {!rgbaSupported ? (
+              <p className="mt-1 text-[10px] text-muted-foreground">RGBA 生图需要 Seedream 5.5</p>
+            ) : null}
+          </div>
+        ) : null}
+        {switchMessage ? (
+          <p className="text-xs leading-5 text-muted-foreground" role="status">{switchMessage}</p>
+        ) : null}
         <div className="rounded-md border border-border bg-muted/25 px-2.5 py-2 text-[10px] leading-4 text-muted-foreground">
           <p className="font-medium text-foreground">
             {selectedModel?.label ?? node.config.model}
           </p>
           <p>
-            {operation === "image_to_image"
+            {operation === "text_to_image"
+              ? "连接必填提示词，不消费图片输入，输出新图片。"
+              : operation === "image_to_image"
               ? "连接 1-10 张参考图和必填提示词，输出新图片。"
               : operation === "image_edit"
                 ? "连接一张编辑图片或一个编辑图层，并连接必填提示词。"
@@ -2273,9 +2323,10 @@ function SeedreamImageConfig({
               输入比例 1:16-16:1，总像素 262,144-36,000,000，文件小于 30 MB。
             </p>
           </>
-        ) : operation === "image_to_image" ? (
+        ) : isGeneration ? (
           <AigcImageDimensionsField
             config={node.config as ImageModelConfig}
+            formatLocked={generationMode === "rgba"}
             nodeId={node.id}
             onChange={(config) =>
               update(node.id, { ...node.config, ...config })
@@ -2364,6 +2415,7 @@ function VideoGenerationConfig({
 }) {
   const update = useAigcEditorStore((state) => state.updateNodeConfig);
   const definition = useAigcEditorStore((state) => state.definition);
+  const [modelChangeNotice, setModelChangeNotice] = useState<string | null>(null);
   const capabilities = SEEDANCE_CAPABILITIES[node.config.model];
   const validationAssets = useQuery({
     queryKey: ["aigc", "video-validation-assets"],
@@ -2396,6 +2448,19 @@ function VideoGenerationConfig({
 
   function updateModel(model: SeedanceModel) {
     const normalized = normalizeSeedanceVideoParameters(model, node.config);
+    const changes = [
+      normalized.resolution !== node.config.resolution
+        ? `分辨率已从 ${node.config.resolution} 恢复为 ${normalized.resolution}`
+        : null,
+      normalized.duration_seconds !== node.config.duration_seconds
+        ? "时长已恢复为智能时长"
+        : null
+    ].filter(Boolean);
+    setModelChangeNotice(
+      changes.length > 0
+        ? `${SEEDANCE_CAPABILITIES[model].displayName} 不支持原输出参数，${changes.join("；")}。提示词与参考连线已保留，未触发生成。`
+        : null
+    );
     update(node.id, {
       ...node.config,
       model,
@@ -2416,6 +2481,14 @@ function VideoGenerationConfig({
           }))}
           value={node.config.model}
         />
+        {modelChangeNotice ? (
+          <p
+            className="rounded-md border border-border bg-muted px-2.5 py-2 text-xs leading-5 text-muted-foreground"
+            role="status"
+          >
+            {modelChangeNotice}
+          </p>
+        ) : null}
         <SelectField
           label="生成模式"
           onChange={(value) =>
@@ -2526,6 +2599,8 @@ function VideoGenerationConfig({
         {issue ? (
           <p
             className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs leading-5 text-destructive"
+            data-node-id={issue.nodeId}
+            data-port-id={issue.portId}
             role="alert"
           >
             {issue.message}
@@ -3780,6 +3855,7 @@ function ResultAsset({
       <a
         className="block overflow-hidden border border-border bg-card"
         href={resultUrl}
+        style={isAigcRgbaImageAsset(asset.metadata) ? AIGC_RGBA_PREVIEW_STYLE : undefined}
         rel="noreferrer"
         target="_blank"
       >
@@ -3791,6 +3867,7 @@ function ResultAsset({
           src={resultUrl}
         />
       </a>
+      <ImageTransparencyStatus asset={asset} />
       {download ? (
         <Button asChild className="w-full" size="sm" variant="outline">
           <a download={download.filename} href={download.url}>
@@ -4000,6 +4077,7 @@ function ModalityAsset({
         aria-label={`查看原图：${title}`}
         className="block overflow-hidden border border-border bg-card"
         href={resultUrl}
+        style={isAigcRgbaImageAsset(asset.metadata) ? AIGC_RGBA_PREVIEW_STYLE : undefined}
         rel="noreferrer"
         target="_blank"
       >
@@ -4011,6 +4089,7 @@ function ModalityAsset({
           src={resultUrl}
         />
       </a>
+      <ImageTransparencyStatus asset={asset} />
       {download ? (
         <Button asChild className="w-full" size="sm" variant="outline">
           <a download={download.filename} href={download.url}>
@@ -4023,6 +4102,11 @@ function ModalityAsset({
   ) : (
     <ModalityStatus copy="图片结果已不可用，预览和下载已禁用" />
   );
+}
+
+function ImageTransparencyStatus({ asset }: { asset: AigcResultAsset }) {
+  const warning = aigcImageTransparencyWarning(asset.metadata);
+  return warning ? <p className="text-xs text-muted-foreground" role="status">{warning}</p> : null;
 }
 
 function resultAssetMetadataNumber(
