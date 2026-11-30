@@ -83,6 +83,7 @@ from backend.app.services.aigc_dag import (
     aigc_run_projection_node_ids,
     build_aigc_execution_plan,
     canonical_aigc_input_hash,
+    effective_aigc_edges,
     effective_model_local_inputs,
     validate_aigc_dag,
 )
@@ -419,7 +420,7 @@ class AigcPipelineRuntime:
         # Walk the original snapshot without applying today's definition migration.
         children: dict[str, set[str]] = defaultdict(set)
         parents: dict[str, set[str]] = defaultdict(set)
-        for edge in definition.edges:
+        for edge in effective_aigc_edges(definition):
             children[edge.source_node_id].add(edge.target_node_id)
             parents[edge.target_node_id].add(edge.source_node_id)
         forced = {source_node.node_id}
@@ -733,7 +734,7 @@ class AigcPipelineRuntime:
         )
         node_by_id = {node.id: node for node in definition.nodes}
         incoming = defaultdict(list)
-        for edge in definition.edges:
+        for edge in effective_aigc_edges(definition):
             incoming[edge.target_node_id].append(edge)
         digests: dict[str, str] = {}
         hashes: dict[str, str] = {}
@@ -966,7 +967,7 @@ class AigcPipelineRuntime:
         }
         run_node_by_id = {node.node_id: node for node in detail.nodes}
         incoming = defaultdict(list)
-        for edge in detail.run.definition_snapshot.edges:
+        for edge in effective_aigc_edges(detail.run.definition_snapshot):
             incoming[edge.target_node_id].append(edge)
 
         for node_id, node in node_by_id.items():
@@ -1220,7 +1221,7 @@ class AigcPipelineRuntime:
         )
         detail = self.repository.get_aigc_run(run_id)
         children: dict[str, set[str]] = defaultdict(set)
-        for edge in detail.run.definition_snapshot.edges:
+        for edge in effective_aigc_edges(detail.run.definition_snapshot):
             children[edge.source_node_id].add(edge.target_node_id)
         descendants: set[str] = set()
         pending = list(children[node_id])
@@ -1322,6 +1323,7 @@ class AigcPipelineRuntime:
         params.pop("local_prompt", None)
         params.pop("local_asset_ids", None)
         params.pop("local_image_slots", None)
+        params.pop("local_reference_slots", None)
         params.pop("local_prompt_parts", None)
         params.pop("auto_route", None)
         if isinstance(node, ImageToImageNode):
@@ -1479,12 +1481,6 @@ class AigcPipelineRuntime:
             target_ordinals[edge.target_handle] += 1
         upstream.extend(self._local_input_digests(node, edges))
         config = self._hashable_node_config(node)
-        if (
-            isinstance(node, VideoGenerationNode)
-            and node.config.generation_mode
-            != AigcVideoGenerationMode.MULTIMODAL_REFERENCE
-        ):
-            config["task_type"] = "generate"
         return canonical_aigc_input_hash(
             node_type=node.type,
             executor_version=_executor_version(node),
@@ -1498,7 +1494,14 @@ class AigcPipelineRuntime:
         config.pop("local_prompt", None)
         config.pop("local_asset_ids", None)
         config.pop("local_image_slots", None)
+        config.pop("local_reference_slots", None)
         config.pop("local_prompt_parts", None)
+        if (
+            isinstance(node, VideoGenerationNode)
+            and node.config.generation_mode
+            != AigcVideoGenerationMode.MULTIMODAL_REFERENCE
+        ):
+            config["task_type"] = "generate"
         if node.type in {AigcNodeType.TEXT_TO_IMAGE, AigcNodeType.IMAGE_TO_IMAGE}:
             # Missing mode and explicit basic are equivalent; RGBA stays distinct.
             if config.get("generation_mode") == "basic":

@@ -182,9 +182,9 @@ import {
 import type { ImageToImageConfig } from "@/lib/aigc/types";
 import {
   isVideoEdgeIncompatible,
-  seedancePromptLengthWarning,
   validateVideoGenerationAssets,
   validateVideoGenerationDefinition,
+  videoGenerationPromptLengthWarning,
 } from "@/lib/aigc/video-generation";
 import {
   normalizeVideoEnhancementConfig,
@@ -1488,6 +1488,8 @@ function AigcEditorContent({
                     {active || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                     {active ? "运行中" : pending ? "提交中" : node.config.operation === "layer_decomposition" ? "拆分" : "生成"}
                   </Button> : null} />
+                </fieldset> : node.type === "video_generation" ? <fieldset className="min-w-0 disabled:opacity-80" disabled={!canWrite}>
+                  <VideoGenerationConfig node={node} layout="footer" />
                 </fieldset> : null}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("result"); }} type="button">查看结果</button>
@@ -1513,7 +1515,9 @@ function AigcEditorContent({
               {node.type === "image_to_image" ? <div className="space-y-3">
                 <fieldset disabled={!canWrite}><SeedreamImageConfig displayName="" node={node} section="mode" /></fieldset>
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
-              </div> : <div className="space-y-4">
+              </div> : node.type === "video_generation" ?
+                <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
+              : <div className="space-y-4">
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} />
                 <fieldset disabled={!canWrite} className="space-y-3 disabled:opacity-80">
                   <p className="text-[11px] font-semibold text-muted-foreground">参数</p>
@@ -2352,11 +2356,14 @@ const VIDEO_TASK_TYPE_OPTIONS: {
 
 function VideoGenerationConfig({
   displayName,
+  layout = "inspector",
   node
 }: {
-  displayName: string;
+  displayName?: string;
+  layout?: "inspector" | "footer";
   node: Extract<AigcV2Node, { type: "video_generation" }>;
 }) {
+  const inFooter = layout === "footer";
   const update = useAigcEditorStore((state) => state.updateNodeConfig);
   const definition = useAigcEditorStore((state) => state.definition);
   const [modelChangeNotice, setModelChangeNotice] = useState<string | null>(null);
@@ -2374,15 +2381,7 @@ function VideoGenerationConfig({
     validationAssets.data ?? []
   )[0];
   const issue = definitionIssue ?? assetIssue;
-  const promptEdge = definition.edges.find(
-    (edge) => edge.targetNodeId === node.id && edge.targetHandle === "prompt"
-  );
-  const promptNode = definition.nodes.find(
-    (candidate) => candidate.id === promptEdge?.sourceNodeId
-  );
-  const promptWarning = seedancePromptLengthWarning(
-    promptNode?.type === "text" ? promptNode.config.text : ""
-  );
+  const promptWarning = videoGenerationPromptLengthWarning(definition, node);
   const supportedLanguages = capabilities.promptLanguages.join("、");
   const inputDurationMaximum = seedanceInputDurationLimit(node.config.model);
   const inputVideoMinimum = seedanceVideoInputMinimum(
@@ -2413,9 +2412,10 @@ function VideoGenerationConfig({
     });
   }
 
-  return (
-    <ConfigGroup title={displayName}>
-      <div className="space-y-3">
+  const content = (
+      <div className={inFooter
+        ? "grid min-w-0 items-end gap-2 [@container(min-width:230px)]:grid-cols-2 [@container(min-width:560px)]:grid-cols-3"
+        : "space-y-3"}>
         <SelectField
           label="模型"
           onChange={(value) => updateModel(value as SeedanceModel)}
@@ -2427,7 +2427,7 @@ function VideoGenerationConfig({
         />
         {modelChangeNotice ? (
           <p
-            className="rounded-md border border-border bg-muted px-2.5 py-2 text-xs leading-5 text-muted-foreground"
+            className="col-span-full rounded-md border border-border bg-muted px-2.5 py-2 text-xs leading-5 text-muted-foreground"
             role="status"
           >
             {modelChangeNotice}
@@ -2457,7 +2457,7 @@ function VideoGenerationConfig({
             value={node.config.task_type ?? "generate"}
           />
         ) : null}
-        <div className="grid grid-cols-2 gap-2">
+        <div className={inFooter ? "contents" : "grid grid-cols-2 gap-2"}>
           <SelectField
             label="分辨率"
             onChange={(value) =>
@@ -2506,7 +2506,10 @@ function VideoGenerationConfig({
           ]}
           value={String(node.config.duration_seconds)}
         />
-        <label className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs font-medium text-foreground">
+        <label className={cn(
+          "flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs font-medium text-foreground",
+          inFooter && "min-h-9"
+        )}>
           生成音频
           <input
             checked={node.config.generate_audio}
@@ -2520,29 +2523,29 @@ function VideoGenerationConfig({
             type="checkbox"
           />
         </label>
-        <p className="text-[10px] leading-4 text-muted-foreground">
+        <p className="col-span-full text-[10px] leading-4 text-muted-foreground">
           全模态上限：图片 {capabilities.maxReferenceImages}、视频{" "}
           {capabilities.maxReferenceVideos}、音频{" "}
           {capabilities.maxReferenceAudios}
         </p>
         {node.config.generation_mode === "multimodal_reference" ? (
-          <p className="text-[10px] leading-4 text-muted-foreground">
+          <p className="col-span-full text-[10px] leading-4 text-muted-foreground">
             输入时长：视频 {inputVideoMinimum}-{inputDurationMaximum} 秒/个，
             音频 2-{inputDurationMaximum} 秒/段；视频、音频各自合计不超过{" "}
             {inputDurationMaximum} 秒
           </p>
         ) : null}
-        <p className="text-[10px] leading-4 text-muted-foreground">
+        <p className="col-span-full text-[10px] leading-4 text-muted-foreground">
           提示词语言：{supportedLanguages}
         </p>
         {promptWarning ? (
-          <p className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-900">
+          <p className="col-span-full rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-900">
             {promptWarning}
           </p>
         ) : null}
         {issue ? (
           <p
-            className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs leading-5 text-destructive"
+            className="col-span-full rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs leading-5 text-destructive"
             data-node-id={issue.nodeId}
             data-port-id={issue.portId}
             role="alert"
@@ -2551,8 +2554,8 @@ function VideoGenerationConfig({
           </p>
         ) : null}
       </div>
-    </ConfigGroup>
   );
+  return inFooter ? content : <ConfigGroup title={displayName ?? ""}>{content}</ConfigGroup>;
 }
 
 const VIDEO_ENHANCEMENT_LABELS = {

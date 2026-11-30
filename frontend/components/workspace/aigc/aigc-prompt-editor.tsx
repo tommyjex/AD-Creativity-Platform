@@ -35,9 +35,11 @@ import {
   projectAigcModalityRunResult
 } from "@/lib/aigc/result-projection";
 import { resolvePromptOptimizationSourceImage } from "@/lib/aigc/prompt-optimization-context";
+import { videoMediaInventory } from "@/lib/aigc/video-generation";
 import { SEEDANCE_DEFAULT_TASK_TYPE } from "@/lib/seedance";
 import type {
   AigcPromptOptimizeRequest,
+  AigcPromptVideoReferenceSummary,
   AigcPipelineDefinitionV2,
   AigcPipelineRunDetail,
   AigcV2Node,
@@ -1105,13 +1107,6 @@ export function buildPromptOptimizationRequest(
   if (target.type !== "video_generation") {
     throw new Error("unsupported prompt optimization target");
   }
-  const handleOrder = [
-    "first_frame",
-    "last_frame",
-    "reference_images",
-    "reference_videos",
-    "reference_audios"
-  ] as const;
   const roleByHandle = {
     first_frame: "first_frame",
     last_frame: "last_frame",
@@ -1119,28 +1114,20 @@ export function buildPromptOptimizationRequest(
     reference_videos: "reference_video",
     reference_audios: "reference_audio"
   } as const;
-  const mediaByHandle = {
-    first_frame: "image",
-    last_frame: "image",
-    reference_images: "image",
-    reference_videos: "video",
-    reference_audios: "audio"
-  } as const;
-  const references = handleOrder.flatMap((targetHandle) =>
-    definition.edges
-      .filter(
-        (edge) =>
-          edge.targetNodeId === target.id &&
-          edge.targetHandle === targetHandle
-      )
-      .map((edge, index) => ({
-        media_type: mediaByHandle[targetHandle],
-        ordinal: index + 1,
-        role: roleByHandle[targetHandle],
-        source_handle: mediaByHandle[targetHandle],
-        source_node_id: edge.sourceNodeId,
-        target_handle: targetHandle
-      }))
+  const frameOrdinal = { first_frame: 0, last_frame: 0 };
+  const references = videoMediaInventory(definition, target).map(
+    (entry): AigcPromptVideoReferenceSummary => {
+      const { edge, kind, port } = entry;
+      return {
+        ...(edge
+          ? { source_handle: kind, source_node_id: edge.sourceNodeId }
+          : { source_type: "local" }),
+        media_type: kind,
+        ordinal: entry.index === null ? ++frameOrdinal[entry.port] : entry.index,
+        role: roleByHandle[port],
+        target_handle: port
+      };
+    }
   );
   return {
     ...common,
@@ -1152,7 +1139,9 @@ export function buildPromptOptimizationRequest(
       generation_mode: target.config.generation_mode,
       model: target.config.model,
       references,
-      task_type: target.config.task_type ?? SEEDANCE_DEFAULT_TASK_TYPE
+      task_type: target.config.generation_mode === "multimodal_reference"
+        ? target.config.task_type ?? SEEDANCE_DEFAULT_TASK_TYPE
+        : SEEDANCE_DEFAULT_TASK_TYPE
     },
     target_type: "video_generation"
   };
@@ -1165,6 +1154,7 @@ function promptOptimizationSnapshot(
   request: AigcPromptOptimizeRequest,
   config: TextConfig
 ): string {
+  const target = definition.nodes.find(({ id }) => id === request.target_node_id);
   return JSON.stringify({
     config: {
       bbox_references: config.bbox_references ?? [],
@@ -1178,6 +1168,9 @@ function promptOptimizationSnapshot(
         edge.targetNodeId === request.target_node_id
     ),
     request: promptOptimizationSemanticRequest(request),
+    videoMedia: target?.type === "video_generation"
+      ? videoMediaInventory(definition, target)
+      : null,
     runId
   });
 }

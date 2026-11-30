@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createPortal } from "react-dom";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AigcImageReferencePrompt } from "@/components/workspace/aigc/aigc-image-reference-prompt";
 import { AigcModelConfigFloating, isModelConfigInteractiveTarget, modelConfigPosition } from "@/components/workspace/aigc/aigc-model-config-floating";
+import type { ImagePromptPart } from "@/lib/aigc/types";
 
 const rect = (left: number, top: number, width: number, height: number) => ({
   left, top, right: left + width, bottom: top + height, width, height
@@ -50,16 +52,16 @@ describe("model configuration screen geometry", () => {
   });
 });
 
-function Harness({ close = vi.fn() }: { close?: () => void }) {
+function Harness({ close = vi.fn(), modelType, prompt }: { close?: () => void; modelType?: string; prompt?: ReactNode }) {
   const canvas = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(true);
   const [auxiliary, setAuxiliary] = useState(false);
   return <div ref={canvas} data-testid="canvas">
     <div className="react-flow__node" data-id="model"><span>Model surface</span></div>
     <button onClick={() => undefined}>Outside action</button>
-    {open ? <AigcModelConfigFloating canvas={canvas} nodeId="model" title="LLM"
+    {open ? <AigcModelConfigFloating canvas={canvas} nodeId="model" modelType={modelType} title="Model"
       onClose={() => { close(); setOpen(false); }} footer={<button>Generate</button>}>
-      <textarea aria-label="Prompt" />
+      {prompt ?? <textarea aria-label="Prompt" />}
       <select aria-label="Native model"><option>Model A</option></select>
       <button onClick={() => setAuxiliary(true)}>Open auxiliary</button>
       {auxiliary ? createPortal(<div role="dialog" data-state="open" onKeyDown={(event) => {
@@ -79,14 +81,66 @@ function mockGeometry() {
   return (next: ReturnType<typeof rect>) => { anchor = next; };
 }
 
+function InlineReferencePrompt() {
+  const [parts, setParts] = useState<ImagePromptPart[]>([]);
+  return <AigcImageReferencePrompt id="inline-prompt" label="Prompt" owner="model" video readOnly={false}
+    parts={parts} choices={[{ key: "picture", name: "Picture", preview: null }]} onChange={setParts} />;
+}
+
 describe("floating interaction boundary", () => {
+  it.each(["image_to_image", "video_generation"])("uses centered geometry and edge fallbacks for %s", async (modelType) => {
+    let canvasBounds = rect(0, 120, 1440, 780);
+    let anchor = rect(560, 240, 320, 160);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return (this.classList.contains("react-flow__node") ? anchor : canvasBounds) as DOMRect;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(100);
+    render(<Harness modelType={modelType} />);
+    const panel = screen.getByTestId("aigc-model-config-floating");
+    const width = modelType === "video_generation" ? 900 : 680;
+    await waitFor(() => expect(panel).toHaveStyle({ left: `${720 - width / 2}px`, top: "292px", width: `${width}px` }));
+    expect(panel).toHaveAttribute("data-placement", "below");
+
+    act(() => { anchor = rect(1350, 680, 160, 120); });
+    await waitFor(() => expect(panel).toHaveAttribute("data-placement", "above"));
+    expect(panel).toHaveStyle({ left: `${1440 - width - 12}px`, width: `${width}px` });
+
+    act(() => {
+      canvasBounds = rect(0, 120, 1440, 520);
+      anchor = rect(460, 240, 520, 320);
+    });
+    await waitFor(() => expect(panel).toHaveAttribute("data-placement", "side"));
+    expect(panel).toHaveStyle({ left: "992px", width: "436px" });
+
+    act(() => {
+      canvasBounds = rect(0, 120, 390, 520);
+      anchor = rect(20, 240, 350, 320);
+    });
+    await waitFor(() => expect(panel).toHaveAttribute("data-placement", "takeover"));
+    expect(panel).toHaveStyle({ left: "0px", top: "0px", width: "390px", maxHeight: "520px" });
+  });
+  it("allows the video header and footer to scroll on very short mobile canvases", async () => {
+    const canvasBounds = rect(0, 120, 390, 130);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return (this.classList.contains("react-flow__node")
+        ? rect(20, 130, 350, 90) : canvasBounds) as DOMRect;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(100);
+    render(<Harness modelType="video_generation" />);
+    const panel = screen.getByTestId("aigc-model-config-floating");
+    await waitFor(() => expect(panel).toHaveAttribute("data-placement", "takeover"));
+    expect(panel).toHaveStyle({ height: "130px" });
+    expect(panel).toHaveClass("overflow-y-auto");
+    expect(panel.querySelector("header")).not.toHaveClass("sticky");
+    expect(screen.getByRole("button", { name: "Generate" }).closest("footer")).toHaveClass("shrink-0");
+  });
   it("anchors mobile panels to the bottom through content and breakpoint changes", async () => {
     let canvasBounds = rect(0, 120, 834, 992);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return (this.classList.contains("react-flow__node")
         ? rect(100, 200, 260, 220) : canvasBounds) as DOMRect;
     });
-    render(<Harness />);
+    render(<Harness modelType="llm" />);
     const panel = screen.getByTestId("aigc-model-config-floating");
     await waitFor(() => expect(panel).toHaveStyle({ width: "440px" }));
     act(() => { canvasBounds = rect(0, 120, 390, 724); });
@@ -124,6 +178,64 @@ describe("floating interaction boundary", () => {
     expect(close).not.toHaveBeenCalled();
     fireEvent.keyDown(select, { key: "Escape" });
     expect(close).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ["native composing flag", { isComposing: true }, false],
+    ["IME key code", { keyCode: 229 }, false],
+    ["editor composition marker", {}, true]
+  ] as const)("leaves Escape uncanceled at document capture for %s", async (_signal, key, marked) => {
+    mockGeometry();
+    const close = vi.fn();
+    render(<Harness close={close} modelType="video_generation"
+      prompt={<div role="textbox" aria-label="Prompt" contentEditable data-reference-composing={marked ? "" : undefined} />} />);
+    const prompt = await screen.findByRole("textbox", { name: "Prompt" });
+    prompt.focus();
+    expect(fireEvent.keyDown(prompt, { key: "Escape", ...key })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    expect(prompt).toHaveFocus();
+
+    prompt.removeAttribute("data-reference-composing");
+    fireEvent.keyDown(prompt, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+  it("keeps the inline video prompt open during IME, then dismisses the candidate before the composer", async () => {
+    mockGeometry();
+    vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const close = vi.fn();
+    const rangeRect = new DOMRect(10, 10, 20, 20);
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [rangeRect] },
+      getBoundingClientRect: { configurable: true, value: () => rangeRect }
+    });
+    try {
+      render(<Harness close={close} modelType="video_generation"
+        prompt={<InlineReferencePrompt />} />);
+      const prompt = await screen.findByRole("textbox", { name: "Prompt" });
+      prompt.focus();
+      const trigger = document.createTextNode("@");
+      prompt.append(trigger);
+      document.getSelection()?.collapse(trigger, trigger.length);
+      fireEvent.input(prompt, { inputType: "insertText", data: "@" });
+      await screen.findByRole("listbox");
+
+      fireEvent.compositionStart(prompt);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(fireEvent.keyDown(prompt, { key: "Escape" })).toBe(true);
+      expect(close).not.toHaveBeenCalled();
+      expect(prompt).toHaveFocus();
+
+      fireEvent.compositionEnd(prompt);
+      await screen.findByRole("listbox");
+      fireEvent.keyDown(prompt, { key: "Escape" });
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(close).not.toHaveBeenCalled();
+      expect(prompt).toHaveFocus();
+      fireEvent.keyDown(prompt, { key: "Escape" });
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(Range.prototype, "getClientRects");
+      Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+    }
   });
   it("follows viewport movement and closes offscreen without altering coordinates", async () => {
     const move = mockGeometry();

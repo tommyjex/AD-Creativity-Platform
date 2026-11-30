@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Schema, type Node as ProseMirrorNode } from "prosemirror-model";
 import { EditorState, TextSelection } from "prosemirror-state";
@@ -9,12 +9,16 @@ import { closeHistory, history, redo, undo } from "prosemirror-history";
 import { baseKeymap } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import type { ImagePromptPart } from "@/lib/aigc/types";
+import type { ReferenceAssetKind } from "@/lib/api-types";
 import { cn } from "@/lib/utils";
+import { AigcReferenceMediaPreview } from "./aigc-reference-media-preview";
 
 export interface ImageReferenceChoice {
   key: string;
   name: string;
   preview: string | null;
+  kind?: ReferenceAssetKind;
+  label?: string;
 }
 
 const dismissEvent = "aigc-dismiss-image-reference-menu";
@@ -55,18 +59,23 @@ function fromDoc(doc: ProseMirrorNode) {
 }
 
 type Trigger = { from: number; to: number; query: string; replacement?: boolean };
-type Menu = { trigger: Trigger; left: number; y: number; above: boolean; width: number; height: number; active: number };
+type Menu = {
+  trigger: Trigger; portal: HTMLElement | null; left: number; edgeOffset: number;
+  above: boolean; width: number; height: number; active: number;
+};
 
 function choicesFor(choices: ImageReferenceChoice[], query: string) {
-  return choices.map((choice, index) => ({ ...choice, number: index + 1 })).filter(
-    (choice) => !query || choice.name.toLowerCase().includes(query.toLowerCase()) || `图${choice.number}`.includes(query)
-  );
+  const search = query.toLowerCase();
+  return choices.map((choice, index) => ({ ...choice, label: choice.label ?? `图${index + 1}` }))
+    .filter((choice) => !search || choice.name.toLowerCase().includes(search) ||
+      choice.label.includes(search) || choice.kind?.includes(search));
 }
 
 export function AigcImageReferencePrompt(props: {
   id: string; label: string; owner: string; parts: ImagePromptPart[]; choices: ImageReferenceChoice[];
   onChange: (parts: ImagePromptPart[]) => void;
-  readOnly: boolean; placeholder?: string; className?: string;
+  readOnly: boolean; placeholder?: string; className?: string; video?: boolean;
+  menuPortalRef?: RefObject<HTMLDivElement | null>;
 }) {
   const mount = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -101,7 +110,9 @@ export function AigcImageReferencePrompt(props: {
       const query = before.match(/@([^@\s\ufffc]*)$/u)?.[1];
       if (query !== undefined) trigger = { from: selection.from - query.length - 1, to: selection.from, query };
     }
-    if (!trigger || latest.current.readOnly || !view.hasFocus()) {
+    if (!trigger || latest.current.readOnly || !view.hasFocus() || view.composing ||
+      view.dom.hasAttribute("data-reference-composing") ||
+      (latest.current.video && !latest.current.choices.length)) {
       show(null);
       return;
     }
@@ -110,16 +121,29 @@ export function AigcImageReferencePrompt(props: {
       other?.query === trigger.query && other?.replacement === trigger.replacement;
     if (same(dismissed.current)) return;
     dismissed.current = null;
+    const portal = latest.current.menuPortalRef?.current ?? null;
+    if (latest.current.menuPortalRef && !portal) { show(null); return; }
     const rect = view.coordsAtPos(trigger.replacement ? trigger.from : trigger.to);
-    if (rect.bottom < 0 || rect.top > window.innerHeight) { show(null); return; }
+    const scrollRect = portal ? view.dom.closest("[data-aigc-prompt-scroll]")?.getBoundingClientRect() : undefined;
+    if (rect.bottom < Math.max(0, scrollRect?.top ?? 0) ||
+      rect.top > Math.min(window.innerHeight, scrollRect?.bottom ?? window.innerHeight)) {
+      show(null);
+      return;
+    }
     const width = Math.min(300, window.innerWidth - 16);
     const spaceBelow = window.innerHeight - rect.bottom - 8;
     const above = spaceBelow < 180 && rect.top > spaceBelow;
     const height = Math.max(44, Math.min(216, above ? rect.top - 8 : spaceBelow));
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const y = above ? rect.top - 4 : rect.bottom + 4;
+    // Caret coordinates are viewport-relative; the dialog layer is translated and can be scaled during opening.
+    const frame = portal?.getBoundingClientRect();
+    const scaleX = frame && portal?.offsetWidth ? frame.width / portal.offsetWidth || 1 : 1;
+    const scaleY = frame && portal?.offsetHeight ? frame.height / portal.offsetHeight || 1 : 1;
     show({
-      trigger, width, height, above,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      y: above ? rect.top - 4 : rect.bottom + 4,
+      trigger, portal, above, width: width / scaleX, height: height / scaleY,
+      left: (left - (frame?.left ?? 0)) / scaleX,
+      edgeOffset: (above ? (frame?.bottom ?? window.innerHeight) - y : y - (frame?.top ?? 0)) / scaleY,
       active: same(open.current?.trigger) ? open.current!.active : 0
     });
   }
@@ -186,7 +210,12 @@ export function AigcImageReferencePrompt(props: {
             refresh(editor, true);
           };
           dom.addEventListener("click", replace);
-          dom.addEventListener("keydown", (event) => { if (event.key === "Enter") replace(event); });
+          dom.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" && !event.isComposing) {
+              replace(event);
+              if (event.defaultPrevented) event.stopPropagation();
+            }
+          });
           return { dom, ignoreMutation: () => true };
         }
       },
@@ -209,7 +238,7 @@ export function AigcImageReferencePrompt(props: {
       },
       handleKeyDown(editor, event) {
         const current = open.current;
-        if (!current || editor.composing || event.isComposing) return false;
+        if (!current || latest.current.readOnly || editor.composing || event.isComposing || event.keyCode === 229) return false;
         const options = choicesFor(latest.current.choices, current.trigger.query);
         if (event.key === "Escape") {
           dismiss();
@@ -223,8 +252,18 @@ export function AigcImageReferencePrompt(props: {
       },
       handleDOMEvents: {
         blur: () => { replacement.current = null; show(null); return false; },
+        compositionstart: (editor) => {
+          editor.dom.setAttribute("data-reference-composing", "");
+          replacement.current = null;
+          show(null);
+          return false;
+        },
         compositionend: (editor) => {
-          requestAnimationFrame(() => { if (!editor.isDestroyed) refresh(editor, true); });
+          editor.dom.removeAttribute("data-reference-composing");
+          requestAnimationFrame(() => {
+            if (editor.isDestroyed) return;
+            refresh(editor, true);
+          });
           return false;
         }
       }
@@ -233,10 +272,22 @@ export function AigcImageReferencePrompt(props: {
     view.dom.addEventListener("keydown", stopCanvasKeys);
     view.dom.addEventListener(dismissEvent, dismiss);
     function stopCanvasKeys(event: KeyboardEvent) { if (event.key !== "Escape") event.stopPropagation(); }
-    function reposition() { if (open.current) refresh(view, false); }
+    function keepComposing(event: KeyboardEvent) {
+      if (event.key === "Escape" && event.target instanceof Node && view.dom.contains(event.target) &&
+        (event.isComposing || event.keyCode === 229 || view.dom.hasAttribute("data-reference-composing"))) {
+        // Bypass document-level Escape handlers without cancelling the IME's default action.
+        event.stopPropagation();
+      }
+    }
+    function reposition(event: Event) {
+      if (!open.current || (open.current.portal && event.target === document.getElementById(listId))) return;
+      refresh(view, false);
+    }
+    window.addEventListener("keydown", keepComposing, true);
     window.addEventListener("scroll", reposition, true);
     window.addEventListener("resize", reposition);
     return () => {
+      window.removeEventListener("keydown", keepComposing, true);
       window.removeEventListener("scroll", reposition, true);
       window.removeEventListener("resize", reposition);
       view.dom.removeEventListener(dismissEvent, dismiss);
@@ -252,49 +303,81 @@ export function AigcImageReferencePrompt(props: {
     if (!view) return;
     const doc = toDoc(props.parts);
     if (!doc.eq(view.state.doc) && !view.composing) {
+      if (open.current) {
+        replacement.current = null;
+        dismissed.current = null;
+        show(null);
+      }
       view.updateState(EditorState.create({ doc, plugins: view.state.plugins }));
     } else {
       view.setProps({});
     }
-    const numbers = new Map(props.choices.map((choice, index) => [choice.key, index + 1]));
+    const labels = new Map(props.choices.map((choice, index) => [choice.key, choice.label ?? `图${index + 1}`]));
+    const referenceName = props.video ? "参考素材" : "参考图";
     for (const chip of view.dom.querySelectorAll<HTMLElement>("[data-image-reference]")) {
-      const number = numbers.get(chip.dataset.imageReference ?? "");
-      chip.toggleAttribute("data-missing", number === undefined);
-      chip.classList.toggle("underline", number === undefined);
-      chip.classList.toggle("decoration-dotted", number === undefined);
-      chip.classList.toggle("cursor-pointer", number === undefined && !props.readOnly);
-      chip.tabIndex = number === undefined && props.readOnly ? -1 : 0;
-      chip.title = number === undefined ? `${chip.textContent} · 参考图已失效${props.readOnly ? "" : "，点击替换引用"}` : `图${number} · ${chip.textContent}`;
+      const label = labels.get(chip.dataset.imageReference ?? "");
+      const name = chip.dataset.referenceName ?? chip.textContent ?? "";
+      chip.dataset.referenceName = name;
+      const text = props.video && label ? label : name;
+      if (chip.textContent !== text) chip.textContent = text;
+      chip.toggleAttribute("data-missing", label === undefined);
+      chip.classList.toggle("underline", label === undefined);
+      chip.classList.toggle("decoration-dotted", label === undefined);
+      chip.classList.toggle("cursor-pointer", label === undefined && !props.readOnly);
+      chip.tabIndex = label === undefined ? (props.readOnly ? -1 : 0) : props.video ? -1 : 0;
+      chip.title = label === undefined ? `${name} · ${referenceName}已失效${props.readOnly ? "" : "，点击替换引用"}` : `${label} · ${name}`;
       chip.setAttribute("aria-label", chip.title);
     }
   });
 
-  const options = menu ? choicesFor(props.choices, menu.trigger.query) : [];
-  const active = menu ? Math.min(menu.active, options.length - 1) : -1;
+  const menuEnabled = !props.readOnly && (!props.video || props.choices.length > 0);
+  if (!menuEnabled && menu) setMenu(null);
+  const visibleMenu = menuEnabled ? menu : null;
+  const options = visibleMenu ? choicesFor(props.choices, visibleMenu.trigger.query) : [];
+  const active = visibleMenu ? Math.min(visibleMenu.active, options.length - 1) : -1;
 
   useLayoutEffect(() => {
-    if (active >= 0) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: "nearest" });
-  }, [active, listId, menu?.trigger.query]);
+    if (!menuEnabled) {
+      open.current = null;
+      replacement.current = null;
+    }
+    const editor = viewRef.current?.dom;
+    if (visibleMenu) editor?.setAttribute("aria-controls", listId);
+    else editor?.removeAttribute("aria-controls");
+    if (active >= 0) {
+      editor?.setAttribute("aria-activedescendant", `${listId}-${active}`);
+      const option = document.getElementById(`${listId}-${active}`);
+      if (visibleMenu?.portal) {
+        const list = option?.parentElement;
+        if (list && option) {
+          const bottom = option.offsetTop + option.offsetHeight;
+          if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+          else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+        }
+      } else option?.scrollIntoView?.({ block: "nearest" });
+    } else editor?.removeAttribute("aria-activedescendant");
+  }, [active, listId, menuEnabled, visibleMenu]);
 
+  const hasMissing = props.parts.some((part) => part.type === "reference" && !props.choices.some((choice) => choice.key === part.key));
+  const referenceName = props.video ? "参考素材" : "参考图";
   return <>
     <div ref={mount} />
-    {props.parts.some((part) => part.type === "reference" && !props.choices.some((choice) => choice.key === part.key)) ?
-      <p role="status" className="mt-1 text-xs text-muted-foreground">失效引用将按素材名称发送{props.readOnly ? "。" : "，点击标签可替换。"}</p> : null}
-    {menu && createPortal(<div id={listId} role="listbox" aria-label="参考图候选" data-model-config-owner={props.owner}
+    {hasMissing ?
+      <p role="status" className="mt-1 text-xs text-muted-foreground">失效引用将按素材名称发送{props.readOnly || !props.choices.length ? "。" : "，点击标签可替换。"}</p> : null}
+    {visibleMenu && createPortal(<div id={listId} role="listbox" aria-label={`${referenceName}候选`} data-model-config-owner={props.owner}
       data-image-reference-menu=""
-      className="nodrag nopan nowheel pointer-events-auto fixed z-[100] overflow-y-auto overscroll-contain rounded-lg border border-white/15 bg-[#20252c] p-1 text-sm shadow-xl"
-      style={{ left: menu.left, top: menu.above ? undefined : menu.y, bottom: menu.above ? window.innerHeight - menu.y : undefined, width: menu.width, maxHeight: menu.height }}
+      className={cn("nodrag nopan nowheel pointer-events-auto z-[100] overflow-y-auto overscroll-contain rounded-lg border border-white/15 bg-[#20252c] p-1 text-sm shadow-xl",
+        visibleMenu.portal ? "absolute" : "fixed")}
+      style={{ left: visibleMenu.left, top: visibleMenu.above ? undefined : visibleMenu.edgeOffset, bottom: visibleMenu.above ? visibleMenu.edgeOffset : undefined, width: visibleMenu.width, maxHeight: visibleMenu.height }}
       onMouseDown={(event) => event.preventDefault()}>
-      {!options.length && <p role="status" className="px-2 py-1.5 text-muted-foreground">{props.choices.length ? "没有匹配的参考图" : "先添加参考图"}</p>}
+      {!options.length && <p role="status" className="px-2 py-1.5 text-muted-foreground">{props.choices.length ? `没有匹配的${referenceName}` : `先添加${referenceName}`}</p>}
       {options.map((choice, index) => <div key={choice.key} id={`${listId}-${index}`} role="option" aria-selected={index === active}
         className={cn("flex cursor-pointer items-center gap-2 rounded px-2 py-1.5", index === active && "bg-emerald-500/15")}
-        onClick={() => { if (viewRef.current) insert(viewRef.current, menu.trigger, choice); }}>
-        {choice.preview && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={choice.preview} alt="" className="size-7 shrink-0 rounded bg-card object-contain" />
-        )}
-        <span className="shrink-0 text-xs text-emerald-300">图{choice.number}</span><span className="truncate" title={choice.name}>{choice.name}</span>
+        onClick={() => { if (viewRef.current && open.current) insert(viewRef.current, open.current.trigger, choice); }}>
+        {choice.kind || choice.preview ? <AigcReferenceMediaPreview kind={choice.kind ?? "image"} title="" src={choice.preview}
+          className="size-7" /> : null}
+        <span className="shrink-0 text-xs text-emerald-300">{choice.label}</span><span className="truncate" title={choice.name}>{choice.name}</span>
       </div>)}
-    </div>, document.body)}
+    </div>, visibleMenu.portal ?? document.body)}
   </>;
 }

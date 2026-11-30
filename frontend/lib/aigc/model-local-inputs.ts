@@ -1,4 +1,4 @@
-import type { ModelLocalAssetConfig } from "@/lib/aigc/types";
+import type { ModelLocalAssetConfig, VideoGenerationConfig, VideoPromptPart } from "@/lib/aigc/types";
 
 export const AIGC_LOCAL_ASSET_PORTS: Record<string, Readonly<Record<string, number>>> = {
   llm: { image: 1 },
@@ -46,4 +46,46 @@ export function normalizeModelLocalInputs(
     }
   }
   return result;
+}
+
+export function normalizeVideoPromptFields(config: Record<string, unknown>): Pick<
+  VideoGenerationConfig, "local_prompt_parts" | "local_reference_slots"
+> {
+  const { local_prompt_parts: parts, local_reference_slots: slots } = config;
+  const result: ReturnType<typeof normalizeVideoPromptFields> = {};
+  if (parts !== undefined) {
+    if (!Array.isArray(parts) || !parts.every(isVideoPromptPart)) {
+      throw new Error("invalid video prompt parts");
+    }
+    if (parts.length) result.local_prompt_parts = parts;
+  }
+  if (slots !== undefined) {
+    if (!slots || typeof slots !== "object" || Array.isArray(slots)) {
+      throw new Error("invalid video reference slots");
+    }
+    const ports = AIGC_LOCAL_ASSET_PORTS.video_generation;
+    for (const [port, ids] of Object.entries(slots)) {
+      if (!port.startsWith("reference_") || !Object.hasOwn(ports, port) ||
+        !Array.isArray(ids) || ids.length > ports[port] || new Set(ids).size !== ids.length || ids.some(
+          // Legacy slots include the asset ID and its original ordinal.
+          (id) => typeof id !== "string" || !id.length || [...id].length > 130
+        )) {
+        throw new Error("invalid video reference slots");
+      }
+    }
+    if (Object.keys(slots).length) {
+      result.local_reference_slots = slots as VideoGenerationConfig["local_reference_slots"];
+    }
+  }
+  return result;
+}
+
+function isVideoPromptPart(value: unknown): value is VideoPromptPart {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const part = value as Record<string, unknown>;
+  const keys = Object.keys(part).length;
+  if (part.type === "text") return keys === 2 && typeof part.text === "string";
+  return part.type === "reference" && keys === 3 &&
+    typeof part.key === "string" && part.key.length > 0 && [...part.key].length <= 160 &&
+    typeof part.name === "string" && part.name.length > 0;
 }

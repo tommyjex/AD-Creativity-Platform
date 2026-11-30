@@ -2024,7 +2024,18 @@ describe("AIGC editor modes", () => {
     act(() => store.getState().setName("Task7 submission draft"));
     fireEvent.click(screen.getByRole("button", { name: `选择节点 ${modelId}` }));
     if (!isTool && inputMode === "local") {
-      fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Task7 latest local prompt" } });
+      if (type === "video_generation") {
+        const editor = screen.getByRole("textbox", { name: "提示词" });
+        expect(editor).toHaveAttribute("contenteditable", "true");
+        expect(editor).toHaveTextContent("Task7 local prompt");
+        editor.focus();
+        document.getSelection()?.selectAllChildren(editor);
+        fireEvent(document, new Event("selectionchange"));
+        fireEvent.paste(editor, { clipboardData: { getData: () => "Task7 latest local prompt" } });
+        expect(editor).toHaveTextContent(/^Task7 latest local prompt$/);
+      } else {
+        fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Task7 latest local prompt" } });
+      }
     }
     fireEvent.click(screen.getByTestId("aigc-model-config-execute"));
     await waitFor(() => expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1));
@@ -4876,11 +4887,12 @@ describe("AIGC editor modes", () => {
     }, { timeout: 2_000 });
   });
 
-  it("keeps incompatible edges on mode switch and blocks autosave with a located error", async () => {
-    const { store } = renderEditor(
-      videoPipeline("first_frame", "first_frame"),
-      "pipeline"
-    );
+  it("warns about dormant video edges without blocking autosave of valid active inputs", async () => {
+    const draft = videoPipeline("first_frame", "first_frame");
+    const model = draft.definition.nodes.find((node) => node.type === "video_generation");
+    if (!model) throw new Error("missing video model");
+    model.config.local_prompt = "生成产品视频";
+    const { store } = renderEditor(draft, "pipeline");
     act(() => store.getState().selectNode("video-model"));
     fireEvent.click(screen.getByRole("button", { name: "详情" }));
 
@@ -4888,16 +4900,32 @@ describe("AIGC editor modes", () => {
       target: { value: "text_to_video" }
     });
 
-    expect(store.getState().definition.edges).toHaveLength(1);
-    expect(
-      screen.getByText("首帧不适用于当前生成模式，请断开对应连线")
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId("aigc-autosave-status")
-    ).toHaveTextContent(
-      "草稿无效：生视频节点（video-model）：首帧不适用于当前生成模式，请断开对应连线"
-    );
-    expect(apiMocks.updateAigcPipeline).not.toHaveBeenCalled();
+    const switched = store.getState().definition;
+    expect(switched.edges).toHaveLength(1);
+    expect(toFlowEdge(switched.edges[0], switched.nodes)).toMatchObject({
+      label: "与当前模式不兼容"
+    });
+    await waitFor(() => {
+      expect(apiMocks.updateAigcPipeline).toHaveBeenCalledWith("pipeline-1", expect.objectContaining({
+        definition: expect.objectContaining({ edges: switched.edges })
+      }));
+    }, { timeout: 2_000 });
+  });
+
+  it("shows the Seedance length warning on the compiled video draft", () => {
+    const draft = videoPipeline("multimodal_reference", "reference_images");
+    const model = draft.definition.nodes.find((node) => node.type === "video_generation");
+    if (!model) throw new Error("missing video model");
+    const prefix = "x".repeat(11999);
+    model.config.local_prompt = `${prefix}y`;
+    model.config.local_prompt_parts = [
+      { type: "text", text: prefix },
+      { type: "reference", key: "edge:video-edge", name: "y" }
+    ];
+    const { store } = renderEditor(draft, "pipeline");
+    act(() => store.getState().selectNode("video-model"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
+    expect(screen.getByText("实际生成提示词为 12006 个字符，超过 12000 字符上限")).toBeInTheDocument();
   });
 
   it("switches Seedream operations without deleting edges and blocks an incompatible run", async () => {

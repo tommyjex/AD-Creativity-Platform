@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from backend.app.aigc_run_scope import (
     AigcDagValidationError as ScopeValidationError,
@@ -16,6 +17,7 @@ from backend.app.schemas import (
     AigcPipelineDefinitionV2,
     AigcPipelineRunMode,
 )
+from backend.app.schemas.aigc import VideoGenerationConfig
 from backend.app.services.aigc_dag import (
     AigcCacheCandidate,
     AigcDagValidationError,
@@ -28,9 +30,11 @@ from backend.app.services.aigc_dag import (
     aigc_run_projection_node_ids,
     build_aigc_execution_plan,
     canonical_aigc_input_hash,
+    effective_model_local_inputs,
     validate_aigc_dag,
     validate_aigc_dag_structure,
 )
+from backend.app.services.aigc_pipeline import prepare_aigc_definition_for_save
 
 
 def test_aigc_dag_reexports_repository_neutral_scope_api() -> None:
@@ -839,11 +843,6 @@ def test_validate_aigc_dag_accepts_all_video_generation_modes(
         ("text_to_video", {}, "required_input_missing"),
         ("first_frame", {}, "required_input_missing"),
         (
-            "first_frame",
-            {"first_frame": True, "last_frame": True},
-            "input_not_allowed_for_mode",
-        ),
-        (
             "first_last_frame",
             {"first_frame": True},
             "required_input_missing",
@@ -852,7 +851,7 @@ def test_validate_aigc_dag_accepts_all_video_generation_modes(
         (
             "multimodal_reference",
             {"first_frame": True},
-            "input_not_allowed_for_mode",
+            "reference_input_required",
         ),
     ],
 )
@@ -871,6 +870,77 @@ def test_validate_aigc_dag_rejects_invalid_video_mode_combinations(
 
     assert error.value.code == error_code
     assert error.value.node_id == "video-model"
+
+
+def test_video_mode_switch_preserves_wires_but_only_active_ports_enter_plan() -> None:
+    definition = video_definition(
+        "first_frame", first_frame=True, last_frame=True, reference_images=1
+    )
+    saved = prepare_aigc_definition_for_save(definition)
+    assert saved.edges == definition.edges
+    assert validate_aigc_dag(saved)[-1] == "video-model"
+    assert aigc_projection_node_ids(saved, "video-model") == {"first-frame", "video-model"}
+    assert aigc_downstream_node_ids(saved, "last-frame") == {"last-frame"}
+    plan = build_aigc_execution_plan(
+        saved, mode=AigcPipelineRunMode.FROM_NODE, start_node_id="video-model"
+    )
+    assert plan.actions["first-frame"] == AigcPlanAction.RESOLVE
+    assert plan.actions["last-frame"] == AigcPlanAction.IDLE
+    assert plan.actions["reference_images-0"] == AigcPlanAction.IDLE
+
+    saved.nodes[0].config.generation_mode = "first_last_frame"
+    plan = build_aigc_execution_plan(
+        saved, mode=AigcPipelineRunMode.FROM_NODE, start_node_id="video-model"
+    )
+    assert plan.actions["last-frame"] == AigcPlanAction.RESOLVE
+    assert plan.topological_order.index("last-frame") < plan.topological_order.index("video-model")
+    assert saved.edges == definition.edges
+
+
+def test_dormant_video_wire_still_participates_in_physical_cycle_check() -> None:
+    draft = video_definition("text_to_video", prompt=True, reference_videos=1)
+    draft.edges.append(type(draft.edges[0]).model_validate(
+        edge("cycle", "video-model", "video", "reference_videos-0", "video")
+    ))
+    for require_complete in (False, True):
+        with pytest.raises(AigcDagValidationError) as error:
+            validate_aigc_dag(draft, require_complete=require_complete)
+        assert error.value.code == "cycle_detected"
+
+
+def test_video_reference_slots_are_unique_per_port() -> None:
+    with pytest.raises(ValidationError, match="invalid video reference slots"):
+        VideoGenerationConfig(local_reference_slots={"reference_images": ["same", "same"]})
+    assert VideoGenerationConfig(local_reference_slots={
+        "reference_images": ["same"], "reference_videos": ["same"]
+    }).local_reference_slots == {"reference_images": ["same"], "reference_videos": ["same"]}
+    legacy_slot = f"legacy:29:{'a' * 120}"
+    assert VideoGenerationConfig(local_reference_slots={
+        "reference_images": [legacy_slot]
+    }).local_reference_slots == {"reference_images": [legacy_slot]}
+
+
+def test_video_template_preserves_fallback_text_and_wired_reference_but_not_local_identity() -> None:
+    draft = video_definition("multimodal_reference", reference_images=1)
+    config = draft.nodes[0].config
+    config.local_asset_ids = {"reference_images": ["private-image"]}
+    config.local_reference_slots = {"reference_images": ["private-slot"]}
+    config.local_prompt = "local / wired"
+    config.local_prompt_parts = VideoGenerationConfig(local_prompt_parts=[
+        {"type": "reference", "key": "local:reference_images:private-slot", "name": "local"},
+        {"type": "text", "text": " / "},
+        {"type": "reference", "key": f"edge:{draft.edges[0].id}", "name": "wired"},
+    ]).local_prompt_parts
+
+    template = prepare_aigc_definition_for_save(draft, for_template=True)
+    template_node = template.nodes[0]
+    assert template_node.config.local_prompt == "local / wired"
+    assert template_node.config.local_asset_ids == {}
+    assert template_node.config.local_reference_slots == {}
+    assert template_node.config.local_prompt_parts[0].model_dump() == {"type": "text", "text": "local"}
+    assert effective_model_local_inputs(template_node, template.edges) == {"prompt": "local / (参考@图1)"}
+    assert "private-" not in template.model_dump_json()
+    assert draft.nodes[0].config.local_asset_ids == {"reference_images": ["private-image"]}
 
 
 @pytest.mark.parametrize(

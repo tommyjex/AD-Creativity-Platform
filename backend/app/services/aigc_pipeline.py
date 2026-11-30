@@ -173,6 +173,17 @@ def canonicalize_aigc_definition(
                     continue
                 config.pop("local_asset_ids", None)
                 config.pop("local_image_slots", None)
+                if node.get("type") == "video_generation":
+                    config.pop("local_reference_slots", None)
+                    parts = config.get("local_prompt_parts", [])
+                    config["local_prompt_parts"] = [
+                        {"type": "text", "text": part["name"]}
+                        if part["type"] == "reference" and part["key"].startswith("local:")
+                        else part
+                        for part in parts
+                    ]
+                    if not any(part["type"] == "reference" for part in config["local_prompt_parts"]):
+                        config.pop("local_prompt_parts")
                 if node.get("type") in {
                     "image",
                     "video",

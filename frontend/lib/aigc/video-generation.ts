@@ -6,10 +6,15 @@ import type {
   AigcPipelineDefinitionV2,
   AigcV2Node,
   AigcPortDefinition,
-  AigcVideoGenerationMode
+  AigcVideoGenerationMode,
+  VideoGenerationConfig,
+  VideoMediaPort,
+  VideoPromptPart,
+  VideoReferencePort
 } from "@/lib/aigc/types";
 import type { Asset } from "@/lib/api-types";
-import { effectiveValidationInput } from "@/lib/aigc/validation-inputs";
+import { imagePromptParts, imagePromptText, localImageEntries } from "@/lib/aigc/image-reference-mentions";
+import { effectiveValidationEdges, effectiveValidationInput } from "@/lib/aigc/validation-inputs";
 import {
   SEEDANCE_ASPECT_RATIOS,
   SEEDANCE_CAPABILITIES,
@@ -20,6 +25,94 @@ import {
 } from "@/lib/seedance";
 
 type VideoGenerationNode = Extract<AigcNode, { type: "video_generation" }>;
+type VideoDefinition =
+  | Pick<AigcPipelineDefinition, "nodes" | "edges">
+  | Pick<AigcPipelineDefinitionV2, "nodes" | "edges">;
+
+const REFERENCE_PORTS = {
+  reference_images: { kind: "image", label: "图片", token: "图" },
+  reference_videos: { kind: "video", label: "视频", token: "视频" },
+  reference_audios: { kind: "audio", label: "音频", token: "音频" }
+} as const;
+
+type VideoInventorySource = { key: string; assetId: string | null; edge: AigcEdge | null };
+export type VideoReferenceEntry = VideoInventorySource & {
+  port: VideoReferencePort;
+  kind: "image" | "video" | "audio";
+  index: number;
+  label: string;
+};
+export type VideoMediaEntry = VideoReferenceEntry | (VideoInventorySource & {
+  port: "first_frame" | "last_frame";
+  kind: "image";
+  index: null;
+  label: string;
+});
+
+export function localVideoEntries(ids: readonly string[], slots?: readonly string[]) {
+  return localImageEntries(ids, slots);
+}
+
+export function videoMediaInventory(
+  definition: VideoDefinition,
+  node: VideoGenerationNode
+): VideoMediaEntry[] {
+  const ports = AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.inputs ?? [];
+  return ports.flatMap((port): VideoMediaEntry[] => {
+    if (port.id === "prompt" || !isVideoPortActive(port, node.config.generation_mode)) return [];
+    const handle = port.id as VideoMediaPort;
+    const edges = effectiveValidationEdges(definition, node.id, handle, { includeOverLimit: true });
+    const reference = handle === "first_frame" || handle === "last_frame" ? null : handle;
+    const ids = node.config.local_asset_ids?.[handle] ?? [];
+    const sources: VideoInventorySource[] = edges.length
+      ? edges.map((edge) => {
+          const source = definition.nodes.find((candidate) => candidate.id === edge.sourceNodeId);
+          return {
+            key: `edge:${edge.id}`,
+            assetId: source && "asset_id" in source.config ? source.config.asset_id : null,
+            edge
+          };
+        })
+      : localVideoEntries(ids, reference ? node.config.local_reference_slots?.[reference] : undefined)
+          .map(({ id, slot }) => ({ key: `local:${handle}:${slot}`, assetId: id, edge: null }));
+    return sources.map((source, index) => reference
+      ? {
+          ...source,
+          port: reference,
+          kind: REFERENCE_PORTS[reference].kind,
+          index: index + 1,
+          label: `@${REFERENCE_PORTS[reference].label}${index + 1}`
+        }
+      : { ...source, port: handle as "first_frame" | "last_frame", kind: "image", index: null, label: port.label });
+  });
+}
+
+export function videoReferenceInventory(
+  definition: VideoDefinition,
+  node: VideoGenerationNode
+): VideoReferenceEntry[] {
+  return videoMediaInventory(definition, node).filter((item) => item.index !== null);
+}
+
+export function videoPromptText(parts: readonly VideoPromptPart[]): string {
+  return imagePromptText(parts);
+}
+
+export function videoPromptParts(
+  config: Pick<VideoGenerationConfig, "local_prompt" | "local_prompt_parts">
+): VideoPromptPart[] {
+  return imagePromptParts(config);
+}
+
+export function projectVideoPrompt(
+  parts: readonly VideoPromptPart[],
+  inventory: readonly VideoReferenceEntry[]
+): string {
+  const tokens = new Map(inventory.map(({ key, port, index }) => [
+    key, `(参考@${REFERENCE_PORTS[port].token}${index})`
+  ]));
+  return parts.map((part) => part.type === "text" ? part.text : tokens.get(part.key) ?? part.name).join("");
+}
 
 export interface AigcVideoValidationIssue {
   code:
@@ -87,6 +180,24 @@ export function isVideoEdgeIncompatible(
   );
 }
 
+export function videoGenerationModeWarnings(definition: VideoDefinition): AigcVideoValidationIssue[] {
+  const warnings = new Map<string, AigcVideoValidationIssue>();
+  for (const edge of definition.edges) {
+    if (!isVideoEdgeIncompatible(edge, definition.nodes)) continue;
+    const port = AIGC_NODE_REGISTRY_BY_TYPE.get("video_generation")?.inputs.find(
+      (candidate) => candidate.id === edge.targetHandle
+    );
+    if (!port) continue;
+    warnings.set(`${edge.targetNodeId}\0${port.id}`, {
+      code: "input_not_allowed_for_mode",
+      nodeId: edge.targetNodeId,
+      portId: port.id,
+      message: `${port.label}不适用于当前生成模式，暂不参与生成`
+    });
+  }
+  return [...warnings.values()];
+}
+
 export function validateVideoGenerationDefinition(
   definition:
     | Pick<AigcPipelineDefinition, "nodes" | "edges">
@@ -109,11 +220,13 @@ export function validateVideoGenerationAssets(
   const node = definition.nodes.find((candidate) => candidate.id === nodeId);
   if (node?.type !== "video_generation") return [];
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
-  const connected = (handle: string) =>
-    effectiveValidationInput(definition, node, handle).assetIds
-      .map((id) => assetById.get(id))
-      .filter((asset): asset is Asset => Boolean(asset));
   if (node.config.generation_mode !== "multimodal_reference") return [];
+  const inventory = videoReferenceInventory(definition, node);
+  const connected = (handle: VideoReferencePort) =>
+    inventory.flatMap(({ port, assetId }) => {
+      const asset = port === handle && assetId !== null ? assetById.get(assetId) : undefined;
+      return asset ? [asset] : [];
+    });
   const maximum = seedanceInputDurationLimit(node.config.model);
   const videoMinimum = seedanceVideoInputMinimum(
     node.config.model,
@@ -182,18 +295,7 @@ function validateVideoGenerationNode(
   });
 
   for (const port of registration.inputs) {
-    if (
-      wiredCounts[port.id] > 0 &&
-      !isVideoPortActive(port, node.config.generation_mode)
-    ) {
-      return [
-        issue(
-          "input_not_allowed_for_mode",
-          `${port.label}不适用于当前生成模式，请断开对应连线`,
-          port.id
-        )
-      ];
-    }
+    if (!isVideoPortActive(port, node.config.generation_mode)) continue;
     const limit = videoInputLimit(node, port);
     const count = Math.max(wiredCounts[port.id], counts[port.id]);
     if (count > limit) {
@@ -286,7 +388,31 @@ function validateVideoGenerationNode(
   return [];
 }
 
+export function videoGenerationPromptLengthWarning(
+  definition: VideoDefinition,
+  node: VideoGenerationNode
+): string | null {
+  const [wire] = effectiveValidationEdges(definition, node.id, "prompt");
+  if (wire) {
+    const source = definition.nodes.find((candidate) => candidate.id === wire.sourceNodeId);
+    return source?.type === "text" || source?.type === "text_input"
+      ? seedancePromptLengthWarning(source.config.text)
+      : null;
+  }
+  return seedancePromptLengthWarning(projectVideoPrompt(
+    videoPromptParts(node.config),
+    videoReferenceInventory(definition, node)
+  ));
+}
+
 export function seedancePromptLengthWarning(text: string): string | null {
+  const maxCharacters = 12000;
+  if (text.length > maxCharacters) {
+    const characters = [...text].length;
+    if (characters > maxCharacters) {
+      return `实际生成提示词为 ${characters} 个字符，超过 ${maxCharacters} 字符上限`;
+    }
+  }
   const trimmed = text.trim();
   if (!trimmed) return null;
   const chineseCharacters = [...trimmed].filter((character) =>

@@ -649,8 +649,9 @@ class AigcPromptImageToImageTargetConfig(SchemaModel):
 
 
 class AigcPromptVideoReferenceSummary(SchemaModel):
-    source_node_id: str = Field(..., min_length=1, max_length=120)
-    source_handle: Literal["image", "video", "audio"]
+    source_type: Literal["edge", "local"] = "edge"
+    source_node_id: str | None = Field(default=None, min_length=1, max_length=120)
+    source_handle: Literal["image", "video", "audio"] | None = None
     target_handle: Literal[
         "first_frame",
         "last_frame",
@@ -670,6 +671,12 @@ class AigcPromptVideoReferenceSummary(SchemaModel):
 
     @model_validator(mode="after")
     def validate_role_mapping(self) -> "AigcPromptVideoReferenceSummary":
+        if self.source_type == "local":
+            if self.source_node_id is not None or self.source_handle is not None:
+                raise ValueError("local video references cannot specify an upstream source")
+        elif self.source_node_id is None or self.source_handle is None:
+            raise ValueError("wired video references require an upstream source")
+
         expected = {
             "first_frame": ("image", "first_frame"),
             "last_frame": ("image", "last_frame"),
@@ -678,7 +685,7 @@ class AigcPromptVideoReferenceSummary(SchemaModel):
             "reference_audios": ("audio", "reference_audio"),
         }[self.target_handle]
         if (
-            self.source_handle != self.media_type
+            (self.source_type == "edge" and self.source_handle != self.media_type)
             or (self.media_type, self.role) != expected
         ):
             raise ValueError("video reference role does not match target_handle")
@@ -1300,6 +1307,25 @@ class LayerCompositeConfig(SchemaModel):
 
 
 class VideoGenerationConfig(ModelLocalPromptConfig):
+    local_reference_slots: dict[
+        Literal["reference_images", "reference_videos", "reference_audios"],
+        list[Annotated[str, Field(min_length=1, max_length=130)]],
+    ] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    local_prompt_parts: list[Annotated[
+        AigcImagePromptText | AigcImagePromptReference, Field(discriminator="type")
+    ]] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    @field_validator("local_reference_slots")
+    @classmethod
+    def validate_reference_slots(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        ports = cls.local_asset_ports()
+        if any(
+            len(slots) > ports[port] or len(set(slots)) != len(slots)
+            for port, slots in value.items()
+        ):
+            raise ValueError("invalid video reference slots")
+        return value
+
     @classmethod
     def local_asset_ports(cls) -> dict[str, int]:
         return {

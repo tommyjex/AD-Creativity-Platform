@@ -313,10 +313,6 @@ def test_local_asset_type_is_checked_before_gateway_execution():
     "config,code",
     [
         (
-            {"local_prompt": "ok", "local_asset_ids": {"first_frame": ["i1"]}},
-            "input_not_allowed_for_mode",
-        ),
-        (
             {
                 "generation_mode": "multimodal_reference",
                 "model": "doubao-seedance-2-0-260128",
@@ -347,6 +343,18 @@ def test_local_video_inputs_retain_mode_and_availability_rules(config, code):
         validate_aigc_dag(definition, available_asset_ids={"i1", "a1"})
     assert raised.value.code == code
     assert raised.value.node_id == "model"
+
+
+def test_inactive_local_video_input_neither_blocks_execution_nor_satisfies_active_inputs():
+    definition = v2_definition([node(
+        "model", "video_generation", 0,
+        config={"local_prompt": "ok", "local_asset_ids": {"first_frame": ["missing"]}},
+    )])
+    assert validate_aigc_dag(definition, available_asset_ids=set()) == ("model",)
+    definition.nodes[0].config.local_prompt = None
+    with pytest.raises(AigcDagValidationError) as raised:
+        validate_aigc_dag(definition, available_asset_ids=set())
+    assert raised.value.code == "required_input_missing"
 
 
 def test_single_local_model_executes_reuses_cache_and_isolates_invalid_branch():

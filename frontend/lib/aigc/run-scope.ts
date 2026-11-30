@@ -1,4 +1,5 @@
 import { findUpstreamLayerSet } from "@/lib/aigc/layers";
+import { isVideoEdgeIncompatible } from "@/lib/aigc/video-generation";
 import type {
   AigcPipelineDefinition,
   AigcPipelineDefinitionV2,
@@ -315,7 +316,8 @@ function adjacencyFor(
     [...nodeIds].map((nodeId) => [nodeId, new Set<string>()] as const)
   );
   for (const edge of definition.edges) {
-    if (!nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId)) {
+    if (!nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId) ||
+      isVideoEdgeIncompatible(edge, definition.nodes)) {
       continue;
     }
     const source =

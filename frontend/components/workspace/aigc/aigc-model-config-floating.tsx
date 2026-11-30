@@ -14,13 +14,14 @@ export interface ScreenRect {
   height: number;
 }
 
-export function modelConfigPosition(canvas: ScreenRect, node: ScreenRect, height: number, imageComposer = false) {
+export function modelConfigPosition(canvas: ScreenRect, node: ScreenRect, height: number, wideComposer = false,
+  preferredWidth = wideComposer ? 680 : 440) {
   if (node.right <= canvas.left || node.left >= canvas.right ||
       node.bottom <= canvas.top || node.top >= canvas.bottom) return null;
-  const width = Math.max(0, Math.min(imageComposer ? 680 : 440, canvas.width - 24));
+  const width = Math.max(0, Math.min(preferredWidth, canvas.width - 24));
   const mobile = canvas.width < 640;
   const maxHeight = Math.max(0, mobile ? canvas.height * 0.7 : canvas.height - 24);
-  if (imageComposer) {
+  if (wideComposer) {
     const gap = 12;
     const belowStart = node.bottom - canvas.top + gap;
     const aboveEnd = node.top - canvas.top - gap;
@@ -113,7 +114,9 @@ export function AigcModelConfigFloating({
   onClose: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const imageComposer = modelType === "image_to_image";
+  const videoComposer = modelType === "video_generation";
+  const wideComposer = modelType === "image_to_image" || videoComposer;
+  const composerWidth = videoComposer ? 900 : wideComposer ? 680 : 440;
   const ownedEvents = useRef(new WeakSet<Event>());
   const nativeSelectOpen = useRef(false);
   const [position, setPosition] = useState<ReturnType<typeof modelConfigPosition>>(null);
@@ -136,7 +139,7 @@ export function AigcModelConfigFloating({
           const naturalHeight = Array.from(panel.current.children).reduce(
             (sum, child) => sum + (child as HTMLElement).scrollHeight, 0
           ) + 2;
-          const next = modelConfigPosition(bounds, anchor.getBoundingClientRect(), naturalHeight, imageComposer);
+          const next = modelConfigPosition(bounds, anchor.getBoundingClientRect(), naturalHeight, wideComposer, composerWidth);
           if (!next) { onClose(); return; }
           const signature = JSON.stringify(next);
           if (signature !== previous) {
@@ -149,7 +152,7 @@ export function AigcModelConfigFloating({
     }
     measure();
     return () => cancelAnimationFrame(frame);
-  }, [canvas, imageComposer, nodeId, onClose]);
+  }, [canvas, wideComposer, composerWidth, nodeId, onClose]);
 
   useEffect(() => {
     let mounted = true;
@@ -165,6 +168,9 @@ export function AigcModelConfigFloating({
     }
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
+      // The reference menu hides during composition, but Escape still belongs to the IME.
+      if (event.isComposing || event.keyCode === 229 ||
+        (event.target instanceof Element && event.target.closest("[data-reference-composing]"))) return;
       if (nativeSelectOpen.current && event.target instanceof HTMLSelectElement) {
         nativeSelectOpen.current = false;
         return;
@@ -207,7 +213,7 @@ export function AigcModelConfigFloating({
         width: position.width,
         height: position.placement === "takeover" ? position.maxHeight : undefined,
         maxHeight: position.maxHeight
-      } : { visibility: "hidden", width: imageComposer ? 680 : 440 }}
+      } : { visibility: "hidden", width: composerWidth }}
       onPointerDownCapture={(event) => {
         ownedEvents.current.add(event.nativeEvent);
         markModelConfigPortal(event.target, nodeId);
@@ -227,14 +233,14 @@ export function AigcModelConfigFloating({
       }}
     >
       <header className={cn("flex shrink-0 items-center justify-between border-b border-[#30353d] px-4 py-2",
-        position?.scrollPanel && "sticky top-0 z-10 bg-[#181b20]")}>
+        position?.scrollPanel && !videoComposer && "sticky top-0 z-10 bg-[#181b20]")}>
         <h2 className="truncate text-xs font-semibold">{title}</h2>
         <Button aria-label="关闭模型配置" className="h-7 w-7" onClick={onClose} size="icon" variant="ghost">
           <X className="h-3.5 w-3.5" />
         </Button>
       </header>
       <div className={position?.scrollPanel ? "shrink-0 p-4" : "min-h-0 overflow-y-auto overscroll-contain p-4"}>{children}</div>
-      <footer className={imageComposer
+      <footer className={wideComposer
         ? "shrink-0 border-t border-[#30353d] bg-black/15 px-4 py-3 [container-type:inline-size]"
         : "shrink-0 border-t border-[#30353d] px-4 py-3"}>{footer}</footer>
     </section>

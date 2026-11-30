@@ -15,6 +15,8 @@ from backend.app.aigc_run_scope import (
     aigc_run_conflict_node_ids,
     aigc_run_projection_node_ids,
     aigc_run_scope_node_ids,
+    effective_aigc_edges,
+    video_input_active,
 )
 from backend.app.schemas import (
     AIGC_MAX_EDGES,
@@ -124,6 +126,11 @@ VIDEO_REFERENCE_LIMIT_ATTRIBUTES = {
     "reference_videos": "max_reference_videos",
     "reference_audios": "max_reference_audios",
 }
+VIDEO_REFERENCE_TOKENS = {
+    "reference_images": "图",
+    "reference_videos": "视频",
+    "reference_audios": "音频",
+}
 
 
 def effective_model_local_inputs(node, edges) -> dict[str, object]:
@@ -138,13 +145,42 @@ def effective_model_local_inputs(node, edges) -> dict[str, object]:
         if port not in connected and asset_ids
         and (not isinstance(node, ImageToImageNode)
              or _image_port_enabled(node, port, output=False))
+        and (not isinstance(node, VideoGenerationNode)
+             or video_input_active(node, port))
     }
     prompt = getattr(node.config, "local_prompt", None)
     if "prompt" not in connected and prompt is not None:
         if node.type in {AigcNodeType.IMAGE_TO_IMAGE, AigcNodeType.TEXT_TO_IMAGE}:
             prompt = _compile_local_image_prompt(node, edges, values.get("image", []), prompt)
+        elif isinstance(node, VideoGenerationNode):
+            prompt = _compile_local_video_prompt(node, edges, values, prompt)
         values["prompt"] = prompt
     return values
+
+
+def _compile_local_video_prompt(node, edges, local_inputs, prompt: str) -> str:
+    parts = node.config.local_prompt_parts
+    if not parts or "".join(p.text if p.type == "text" else p.name for p in parts) != prompt:
+        return prompt
+
+    tokens = {}
+    for port, label in VIDEO_REFERENCE_TOKENS.items():
+        if not video_input_active(node, port):
+            continue
+        keys = [
+            f"edge:{edge.id}" for edge in edges
+            if edge.target_node_id == node.id and edge.target_handle == port
+        ]
+        if not keys:
+            ids = local_inputs.get(port, [])
+            slots = node.config.local_reference_slots.get(port, [])
+            valid_slots = len(slots) == len(ids) and len(set(slots)) == len(slots) and all(slots)
+            keys = [
+                f"local:{port}:{slots[i] if valid_slots else f'legacy:{i}:{asset_id}'}"
+                for i, asset_id in enumerate(ids)
+            ]
+        tokens.update({key: f"(参考@{label}{index})" for index, key in enumerate(keys, 1)})
+    return "".join(p.text if p.type == "text" else tokens.get(p.key, p.name) for p in parts)
 
 
 def _compile_local_image_prompt(node, edges, local_images, prompt: str) -> str:
@@ -291,20 +327,6 @@ def validate_aigc_dag(
                 node_id=target.id,
                 edge_id=edge.id,
             )
-        if (
-            isinstance(target, VideoGenerationNode)
-            and target_port.modes
-            and target.config.generation_mode not in target_port.modes
-        ):
-            raise AigcDagValidationError(
-                "input_not_allowed_for_mode",
-                (
-                    f"{target_port.id} is not allowed for "
-                    f"{target.config.generation_mode.value}"
-                ),
-                node_id=target.id,
-                edge_id=edge.id,
-            )
         if source_port.system_only and not (
             isinstance(source, JsonParserNode)
             and isinstance(target, TextNode)
@@ -322,6 +344,10 @@ def validate_aigc_dag(
         input_key = (target.id, target_port.id)
         connection_count = input_connection_counts[input_key]
         max_connections = _max_input_connections(target, target_port.id)
+        if isinstance(target, VideoGenerationNode) and not video_input_active(
+            target, target_port.id
+        ):
+            max_connections = target_port.max_connections
         if connection_count >= max_connections:
             code = (
                 "input_connection_limit_exceeded"
@@ -358,6 +384,7 @@ def validate_aigc_dag(
         incoming[target.id].append(source.id)
         outgoing[source.id].append(target.id)
 
+    # Keep all wires in the physical DAG so a mode toggle cannot activate a cycle.
     semantic_definition = definition.model_copy(
         update={
             "nodes": [
@@ -365,7 +392,7 @@ def validate_aigc_dag(
             ],
             "edges": [
                 edge
-                for edge in definition.edges
+                for edge in effective_aigc_edges(definition)
                 if edge.source_node_id in semantic_node_ids
                 and edge.target_node_id in semantic_node_ids
             ],
@@ -388,14 +415,6 @@ def validate_aigc_dag(
                 raise AigcDagValidationError(
                     "input_not_allowed_for_operation",
                     f"{handle} local input is not enabled",
-                    node_id=node.id,
-                )
-            if isinstance(node, VideoGenerationNode) and port.modes and (
-                node.config.generation_mode not in port.modes
-            ):
-                raise AigcDagValidationError(
-                    "input_not_allowed_for_mode",
-                    f"{handle} local input is not allowed for this mode",
                     node_id=node.id,
                 )
             count = int(bool(value.strip())) if handle == "prompt" else len(value)
@@ -1014,7 +1033,7 @@ def _adjacency(
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     parents = {node.id: set() for node in definition.nodes}
     children = {node.id: set() for node in definition.nodes}
-    for edge in definition.edges:
+    for edge in effective_aigc_edges(definition):
         parents[edge.target_node_id].add(edge.source_node_id)
         children[edge.source_node_id].add(edge.target_node_id)
     return parents, children

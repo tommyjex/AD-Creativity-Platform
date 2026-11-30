@@ -40,6 +40,7 @@ from backend.app.schemas import (
     Status,
     ToolAssetRole,
 )
+from backend.app.schemas.aigc import VideoGenerationConfig
 from backend.app.services.aigc_executor import (
     AIGC_LAYER_EXECUTOR_VERSION,
     AIGC_VIDEO_EXECUTOR_VERSION,
@@ -2331,6 +2332,10 @@ def test_video_task_snapshot_preserves_material_order_and_parameters() -> None:
         for item in definition.nodes
     }
     video_node = node_by_id["video-model"]
+    video_node.config.local_prompt = "discard this draft"
+    video_node.config.local_prompt_parts = VideoGenerationConfig(local_prompt_parts=[
+        {"type": "reference", "key": "edge:edge-0", "name": "discard this draft"},
+    ]).local_prompt_parts
     incoming = [
         item for item in definition.edges if item.target_node_id == "video-model"
     ]
@@ -2404,6 +2409,96 @@ def test_video_input_snapshot_and_hash_include_all_cache_inputs() -> None:
         "asset_id": "asset-audio-a",
         "title": None,
     }
+
+
+@pytest.mark.parametrize("mode", ["multimodal_reference", "text_to_video"])
+def test_selected_video_run_resolves_only_effective_references_and_freezes_the_draft(
+    mode: str,
+) -> None:
+    async def scenario():
+        repository = InMemoryRepository()
+        create_image_asset(repository, "same-image")
+        for asset_id in ("clip-a", "clip-b", "shadowed-local"):
+            create_media_asset(repository, asset_id, AssetType.UPLOADED_VIDEO)
+        definition = canonicalize_aigc_definition(video_reference_definition([
+            ("clip-a-node", "clip-a", "reference_videos"),
+            ("clip-b-node", "clip-b", "reference_videos"),
+        ]))
+        config = next(item.config for item in definition.nodes if item.id == "video-model")
+        parts = [
+            {"type": "reference", "key": "local:reference_images:second", "name": "shoe"},
+            {"type": "text", "text": " then "},
+            {"type": "reference", "key": "edge:edge-0", "name": "clip"},
+            {"type": "text", "text": " and "},
+            {"type": "reference", "key": "local:reference_videos:shadow", "name": "backup"},
+        ]
+        video_config = VideoGenerationConfig.model_validate({
+            **config.model_dump(),
+            "generation_mode": mode,
+            "task_type": "extend" if mode == "text_to_video" else "generate",
+            "local_asset_ids": {
+                "reference_images": ["same-image", "same-image"],
+                "reference_videos": ["shadowed-local"],
+            },
+            "local_reference_slots": {
+                "reference_images": ["first", "second"],
+                "reference_videos": ["shadow"],
+            },
+            "local_prompt": "shoe then clip and backup",
+            "local_prompt_parts": parts,
+        })
+        next(item for item in definition.nodes if item.id == "video-model").config = video_config
+        # Reverse wired order and remove the prompt wire so the structured draft is effective.
+        definition.edges = [definition.edges[1], definition.edges[0]]
+        source = repository.create_aigc_pipeline(
+            AigcPipelineCreate(name="structured video", definition=definition)
+        )
+        gateway = FakeGateway()
+        runtime = AigcPipelineRuntime(repository, gateway)  # type: ignore[arg-type]
+        expected = runtime._expected_input_hashes(definition, {})["video-model"]
+
+        changed = definition.model_copy(deep=True)
+        changed_video = next(item.config for item in changed.nodes if item.id == "video-model")
+        changed_video.local_reference_slots["reference_images"].reverse()
+        changed.edges.reverse()
+        if mode == "text_to_video":
+            changed.edges = []
+            changed_video.task_type = "generate"
+            assert runtime._expected_input_hashes(changed, {})["video-model"] == expected
+        else:
+            assert runtime._expected_input_hashes(changed, {})["video-model"] != expected
+        try:
+            created = await runtime.submit_run(
+                source.id,
+                AigcPipelineRunCreate(expected_revision=0, mode="from_node", start_node_id="video-model"),
+                idempotency_key="structured-video",
+            )
+            await runtime.wait_until_idle()
+            return repository.get_aigc_run(created.run.id), gateway.tasks[0], expected, parts
+        finally:
+            await runtime.stop()
+
+    detail, task, expected_hash, parts = run_runtime_scenario(scenario)
+    assert detail.run.status == AigcPipelineRunStatus.SUCCEEDED
+    run_node = next(item for item in detail.nodes if item.node_id == "video-model")
+    assert run_node.input_hash == expected_hash
+    assert detail.run.input_snapshot["video-model"]["local_prompt_parts"] == parts
+    assert [item.id for item in detail.run.definition_snapshot.edges] == ["edge-1", "edge-0"]
+    assert "local_reference_slots" not in task.params
+    assert "local_prompt_parts" not in task.params
+    assert "local_asset_ids" not in task.params
+    assert task.params["task_type"] == "generate"
+    if mode == "multimodal_reference":
+        assert task.params["prompt"] == "(参考@图2) then (参考@视频2) and backup"
+        assert task.params["reference_image_asset_ids"] == ["same-image", "same-image"]
+        assert task.params["reference_video_asset_ids"] == ["clip-b", "clip-a"]
+        assert task.upstream == ["clip-b-node", "clip-a-node"]
+    else:
+        assert task.params["prompt"] == "shoe then clip and backup"
+        assert task.params["reference_image_asset_ids"] == []
+        assert task.params["reference_video_asset_ids"] == []
+        assert task.upstream == []
+        assert all(not item.included_in_plan for item in detail.nodes if item.node_id.startswith("clip-"))
 
 
 def test_video_task_snapshot_rejects_empty_resolved_text_prompt() -> None:

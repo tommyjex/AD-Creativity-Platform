@@ -5,7 +5,7 @@ import {
   type AigcPipelineDefinitionV2
 } from "@/lib/aigc/types";
 import { normalizeAigcImageGenerationDraftConfig } from "@/lib/aigc/image-generation-contract";
-import { normalizeModelLocalInputs } from "@/lib/aigc/model-local-inputs";
+import { normalizeModelLocalInputs, normalizeVideoPromptFields } from "@/lib/aigc/model-local-inputs";
 
 const LEGACY_MODALITY_TYPES = new Set([
   "text_input",
@@ -400,8 +400,15 @@ function normalizeNode(
   migrated.custom_name = normalizeCustomName(node.custom_name);
   if (typeof type === "string") {
     try {
-      const local = normalizeModelLocalInputs(record(config, "node config"), type);
-      migrated.config = { ...record(config, "node config"), ...local };
+      const draft = record(migrated.config ?? {}, "node config");
+      const local = normalizeModelLocalInputs(draft, type);
+      if (type === "video_generation") {
+        const video = normalizeVideoPromptFields(draft);
+        delete draft.local_prompt_parts;
+        delete draft.local_reference_slots;
+        Object.assign(draft, video);
+      }
+      migrated.config = { ...draft, ...local };
     } catch (error) {
       throw new AigcDefinitionMigrationError(
         error instanceof Error ? error.message : "invalid local input"

@@ -4,9 +4,13 @@ from collections import deque
 from typing import TypeAlias
 
 from backend.app.schemas import (
+    AIGC_V2_NODE_REGISTRY,
+    AigcEdge,
+    AigcNodeType,
     AigcPipelineDefinition,
     AigcPipelineDefinitionV2,
     AigcPipelineRunMode,
+    VideoGenerationNode,
 )
 from backend.app.schemas.aigc_definition_migration import (
     migrate_aigc_definition_v2,
@@ -16,6 +20,29 @@ from backend.app.schemas.aigc_definition_migration import (
 AigcGraphDefinition: TypeAlias = (
     AigcPipelineDefinition | AigcPipelineDefinitionV2
 )
+_VIDEO_PORT_MODES = {
+    port.id: port.modes
+    for node in AIGC_V2_NODE_REGISTRY
+    if node.type == AigcNodeType.VIDEO_GENERATION
+    for port in node.inputs
+}
+
+
+def video_input_active(node: VideoGenerationNode, handle: str) -> bool:
+    modes = _VIDEO_PORT_MODES.get(handle)
+    return not modes or node.config.generation_mode in modes
+
+
+def effective_aigc_edges(definition: AigcGraphDefinition) -> list[AigcEdge]:
+    """Exclude dormant video wires without changing graph order or snapshots."""
+    videos = {
+        node.id: node for node in definition.nodes if isinstance(node, VideoGenerationNode)
+    }
+    return [
+        edge for edge in definition.edges
+        if (target := videos.get(edge.target_node_id)) is None
+        or video_input_active(target, edge.target_handle)
+    ]
 
 
 class AigcDagValidationError(ValueError):
@@ -70,7 +97,7 @@ def aigc_downstream_node_ids(
     _require_start_node(node_ids, start_node_id)
 
     children = {node_id: set() for node_id in node_ids}
-    for edge in definition.edges:
+    for edge in effective_aigc_edges(definition):
         children[edge.source_node_id].add(edge.target_node_id)
     return _walk(start_node_id, children)
 
@@ -85,7 +112,7 @@ def aigc_projection_node_ids(
 
     children = {node_id: set() for node_id in node_ids}
     parents = {node_id: set() for node_id in node_ids}
-    for edge in definition.edges:
+    for edge in effective_aigc_edges(definition):
         children[edge.source_node_id].add(edge.target_node_id)
         parents[edge.target_node_id].add(edge.source_node_id)
 

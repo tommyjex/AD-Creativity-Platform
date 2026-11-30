@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import type { Asset, ReferenceAssetKind } from "@/lib/api-types";
 import type { MediaCompatibility } from "@/lib/aigc/media-validation";
+import { getSelectableMediaAssetKind } from "@/lib/aigc/media-assets";
 import { getSafePreviewUrl } from "@/lib/asset-display";
 import { cn } from "@/lib/utils";
 
@@ -36,7 +37,7 @@ export function AigcMediaAssetDialog({
   assets: Asset[];
   currentAssetId: string | null;
   isLoading: boolean;
-  kind: ReferenceAssetKind;
+  kind: ReferenceAssetKind | "media";
   label: string;
   getCompatibility?: (asset: Asset) => MediaCompatibility;
   onSelect: (assetId: string) => void;
@@ -164,7 +165,7 @@ export function AigcMediaAssetDialog({
                       onClick={() => setPendingAssetId(asset.id)}
                       type="button"
                     >
-                      <MediaAssetPreview asset={asset} kind={kind} />
+                      <MediaAssetPreview asset={asset} kind={kind === "media" ? getSelectableMediaAssetKind(asset) ?? "image" : kind} />
                       <div className="space-y-2 p-3">
                         <div className="flex items-start gap-2">
                           <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
@@ -220,7 +221,7 @@ export function AigcMediaAssetDialog({
                 <div>
                   <MediaKindIcon
                     className="mx-auto h-10 w-10 text-muted-foreground"
-                    kind={kind}
+                    kind={kind === "media" ? "image" : kind}
                   />
                   <p className="mt-3 font-medium text-foreground">
                     {assets.length === 0

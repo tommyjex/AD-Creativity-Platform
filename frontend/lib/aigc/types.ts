@@ -224,9 +224,14 @@ export interface TextInputConfig {
   bbox_references?: AigcBboxPromptReference[];
 }
 
-export interface AigcPromptVideoReferenceSummary {
-  source_node_id: string;
-  source_handle: "image" | "video" | "audio";
+export type AigcPromptVideoReferenceSummary = (
+  | {
+      source_type?: "edge";
+      source_node_id: string;
+      source_handle: "image" | "video" | "audio";
+    }
+  | { source_type: "local" }
+) & {
   target_handle:
     | "first_frame"
     | "last_frame"
@@ -241,7 +246,7 @@ export interface AigcPromptVideoReferenceSummary {
     | "reference_video"
     | "reference_audio";
   ordinal: number;
-}
+};
 
 export interface AigcPromptPipelineSourceImage {
   source_node_id: string;
@@ -490,9 +495,13 @@ export interface LayerCanvasConfig {
 
 export type LayerCompositeConfig = Record<string, never>;
 
-export interface VideoGenerationConfig extends ModelLocalPromptConfig<
-  "first_frame" | "last_frame" | "reference_images" | "reference_videos" | "reference_audios"
-> {
+export type VideoReferencePort = "reference_images" | "reference_videos" | "reference_audios";
+export type VideoMediaPort = "first_frame" | "last_frame" | VideoReferencePort;
+export type VideoPromptPart = ImagePromptPart;
+
+export interface VideoGenerationConfig extends ModelLocalPromptConfig<VideoMediaPort> {
+  local_reference_slots?: Partial<Record<VideoReferencePort, string[]>>;
+  local_prompt_parts?: VideoPromptPart[];
   model: SeedanceModel;
   generation_mode: AigcVideoGenerationMode;
   task_type?: SeedanceTaskType;

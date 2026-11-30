@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   aigcMediaCompatibility,
+  detectAigcMediaFileKind,
   layerDecompositionAssetError,
   layerDecompositionCompatibility,
   validateLayerDecompositionFile,
@@ -45,6 +46,17 @@ function asset(
 }
 
 describe("AIGC media validation", () => {
+  it("detects MIME first and uses extensions only for unspecified binary files", () => {
+    expect(detectAigcMediaFileKind(file("still.PNG", "", 1))).toBe("image");
+    expect(detectAigcMediaFileKind(file("clip.MOV", "application/octet-stream", 1))).toBe("video");
+    expect(detectAigcMediaFileKind(file("voice.mp3", "audio/mpeg", 1))).toBe("audio");
+    expect(detectAigcMediaFileKind(file("voice.mp3", "text/plain", 1))).toBeNull();
+    expect(detectAigcMediaFileKind(file("unknown.bin", "", 1))).toBeNull();
+    const mismatch = file("voice.mp3", "image/png", 1);
+    expect(detectAigcMediaFileKind(mismatch)).toBe("image");
+    expect(validateAigcMediaFile("image", mismatch)).toBe("图片格式不支持");
+    expect(validateAigcMediaFile("video", file("clip.MOV", "application/octet-stream", 1))).toBeNull();
+  });
   it("preflights formats and exact size boundaries", () => {
     expect(validateAigcMediaFile("image", file("still.heic", "image/heic", 1)))
       .toBeNull();

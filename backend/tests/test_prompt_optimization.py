@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ from backend.app.schemas import (
     AigcPromptOptimizeResponse,
     AigcSeedreamPromptOptimizationResult,
 )
+from backend.app.schemas.aigc import AigcPromptVideoReferenceSummary
 from backend.app.services.generation import ModelArkGenerationService
 from backend.app.services.modelark import (
     AigcImagePromptOptimizationResult,
@@ -78,6 +80,57 @@ def video_request(text: str) -> AigcPromptOptimizeRequest:
         },
         text=text,
     )
+
+
+def test_video_optimizer_accepts_mixed_reference_sources_without_media() -> None:
+    payload = video_request("画面参考@图1，运镜参考@视频1").model_dump()
+    local = {
+        "source_type": "local",
+        "target_handle": "reference_images",
+        "role": "reference_image",
+        "media_type": "image",
+        "ordinal": 1,
+    }
+    wired = {
+        "source_node_id": "video-upstream",
+        "source_handle": "video",
+        "target_handle": "reference_videos",
+        "role": "reference_video",
+        "media_type": "video",
+        "ordinal": 1,
+    }
+    payload["target_config"].update(
+        generation_mode="multimodal_reference",
+        references=[local, wired],
+    )
+    request = AigcPromptOptimizeRequest.model_validate(payload)
+    _, user_prompt = MockModelArkAdapter.build_aigc_prompt_optimization_messages(request)
+    context = json.loads(user_prompt.split("\n", 1)[1])
+    assert context["target_config"]["references"] == [
+        {**local, "source_node_id": None, "source_handle": None},
+        {**wired, "source_type": "edge"},
+    ]
+    assert not context["has_source_image"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"source_type": "local", "source_node_id": "fake"},
+        {"source_type": "local", "source_handle": "image"},
+        {"source_type": "edge", "source_node_id": "image-without-handle"},
+        {"source_node_id": "video-node", "source_handle": "video"},
+    ],
+)
+def test_video_reference_summary_rejects_invalid_source(source: dict) -> None:
+    with pytest.raises(ValueError):
+        AigcPromptVideoReferenceSummary.model_validate({
+            "target_handle": "reference_images",
+            "role": "reference_image",
+            "media_type": "image",
+            "ordinal": 1,
+            **source,
+        })
 
 
 @pytest.mark.parametrize("operation", ["text_to_image", "image_to_image"])

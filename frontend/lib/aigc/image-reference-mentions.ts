@@ -1,11 +1,11 @@
 import type { ImageModelConfig, ImagePromptPart } from "./types";
 
-export function localImageEntries(ids: string[], slots?: string[]) {
+export function localImageEntries(ids: readonly string[], slots?: readonly string[]) {
   const valid = slots?.length === ids.length && new Set(slots).size === ids.length && slots.every(Boolean);
   return ids.map((id, index) => ({ id, slot: valid ? slots[index] : `legacy:${index}:${id}` }));
 }
 
-export function imagePromptText(parts: ImagePromptPart[]) {
+export function imagePromptText(parts: readonly ImagePromptPart[]) {
   return parts.map((part) => part.type === "text" ? part.text : part.name).join("");
 }
 

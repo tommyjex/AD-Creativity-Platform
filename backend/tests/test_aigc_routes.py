@@ -633,7 +633,7 @@ def test_pipeline_update_rejects_dynamic_model_limit(
     ).json()["revision"] == 0
 
 
-def test_template_update_rejects_port_disabled_by_mode(
+def test_template_update_retains_wire_disabled_by_mode(
     aigc_client: TestClient,
 ) -> None:
     template = aigc_client.post(
@@ -643,7 +643,7 @@ def test_template_update_rejects_port_disabled_by_mode(
     response = aigc_client.put(
         f"/api/aigc/templates/{template['id']}",
         json={
-            "name": "非法模板",
+            "name": "保留暂不生效连线的模板",
             "definition": video_save_definition(
                 source_type="image_input",
                 target_handle="first_frame",
@@ -653,14 +653,13 @@ def test_template_update_rejects_port_disabled_by_mode(
         },
     )
 
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert detail["validation_code"] == "input_not_allowed_for_mode"
-    assert detail["node_id"] == "video-model"
-    assert detail["edge_id"] == "edge-0"
-    assert aigc_client.get(
+    assert response.status_code == 200
+    updated = aigc_client.get(
         f"/api/aigc/templates/{template['id']}"
-    ).json()["revision"] == 0
+    ).json()
+    assert updated["revision"] == 1
+    assert updated["definition"]["edges"][0]["id"] == "edge-0"
+    assert updated["definition"]["edges"][0]["targetHandle"] == "first_frame"
 
 
 @pytest.mark.parametrize("resource", ["pipelines", "templates"])

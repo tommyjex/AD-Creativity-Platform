@@ -9,6 +9,10 @@ const MEDIA_ASSET_TYPES: Record<
   audio: new Set(["uploaded_audio"])
 };
 
+export function getSelectableMediaAssetKind(asset: Asset): ReferenceAssetKind | null {
+  return (["image", "video", "audio"] as const).find((kind) => isSelectableMediaAsset(asset, kind)) ?? null;
+}
+
 export function isSelectableMediaAsset(
   asset: Asset,
   kind: ReferenceAssetKind

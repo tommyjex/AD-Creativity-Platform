@@ -40,6 +40,17 @@ export type MediaCompatibility =
   | { state: "pending"; message: "执行前检测" }
   | { state: "incompatible"; message: string };
 
+export function detectAigcMediaFileKind(file: Pick<File, "name" | "type">): ReferenceAssetKind | null {
+  const mime = file.type.split(";", 1)[0].trim().toLowerCase();
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  for (const kind of ["image", "video", "audio"] as const) {
+    if (mime && mime !== "application/octet-stream") {
+      if (MEDIA_RULES[kind].mimeTypes.has(mime as never)) return kind;
+    } else if (MEDIA_RULES[kind].extensions.has(extension as never)) return kind;
+  }
+  return null;
+}
+
 export function validateAigcMediaFile(
   kind: ReferenceAssetKind,
   file: Pick<File, "name" | "size" | "type">
@@ -49,7 +60,7 @@ export function validateAigcMediaFile(
   const mimeType = file.type.split(";", 1)[0].trim().toLocaleLowerCase();
   if (
     !rule.extensions.has(extension as never) ||
-    (mimeType && !rule.mimeTypes.has(mimeType as never))
+    (mimeType && mimeType !== "application/octet-stream" && !rule.mimeTypes.has(mimeType as never))
   ) {
     return `${mediaLabel(kind)}格式不支持`;
   }
