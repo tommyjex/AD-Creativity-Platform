@@ -7,6 +7,35 @@ const outputDir = path.resolve("test-results/model-output-materialization");
 const pipelineId = "acceptance-materialized-output";
 const runId = "acceptance-materialized-run";
 const historicalRunId = "acceptance-materialized-history";
+const decompositionModel = {
+  ...node("decomposition-model", "image_to_image", 700, 40, "图层拆分模型"),
+  config: {
+    operation: "layer_decomposition",
+    model: "doubao-seedream-5-5-261028",
+    aspect_ratio: "1:1",
+    size: "auto",
+    format: "png"
+  }
+};
+const layerCanvas = {
+  ...node("auto-layer-canvas", "layer_canvas", 1020, 40, null),
+  config: { source_layer_set: null, selected_layer_id: null, transform_patches: [] }
+};
+const layerEdge = edge("auto-layer-edge", decompositionModel.id, layerCanvas.id, "layers");
+const layerSet = {
+  id: "acceptance-layer-set",
+  source_asset_id: "acceptance-materialized-image",
+  base_asset_id: "acceptance-layer-base",
+  canvas_width: 1,
+  canvas_height: 2,
+  version: 0,
+  digest: "a".repeat(64),
+  layers: [{
+    id: "layer-1", asset_id: "acceptance-layer-overlay", z_index: 1,
+    name: "商品", description: "", bbox_absolute: [0, 0, 1, 2],
+    bbox_normalized: [0, 0, 1000, 1000], visible: true, x: 0, y: 0, scale: 1
+  }]
+};
 const viewports = [
   { width: 1440, height: 900 },
   { width: 834, height: 1112 },
@@ -66,7 +95,8 @@ const persistedDefinition = {
       "复用自动图片",
       "reused-model",
       "acceptance-reused-image"
-    )
+    ),
+    decompositionModel
   ],
   edges: [
     textEdge("prompt-image-edge", "image-model"),
@@ -136,7 +166,15 @@ const currentDetail = {
     ]),
     runNode("reused-model", "reused", [
       asset("acceptance-reused-image", 0, "image/png")
-    ])
+    ]),
+    {
+      ...runNode(decompositionModel.id, "succeeded", []),
+      result: {
+        ...runNode(decompositionModel.id, "succeeded", []).result,
+        kind: "layer_set",
+        layer_set: layerSet
+      }
+    }
   ]
 };
 const historicalDetail = {
@@ -209,6 +247,16 @@ async function verifyViewport(browserInstance, viewport) {
       { waitUntil: "domcontentloaded" }
     );
     await page.getByTestId("aigc-editor-header").waitFor({ timeout: 15000 });
+
+    const canvas = page.locator(`.react-flow__node[data-id="${layerCanvas.id}"]`);
+    await expect(canvas).toHaveCount(1);
+    await expect(page.locator(`.react-flow__edge[data-id="${layerEdge.id}"]`)).toHaveCount(1);
+    await expect(canvas.getByText("图层 2", { exact: true })).toBeVisible();
+    await expect(canvas.getByText("尚未选择图层", { exact: true })).toBeVisible();
+    await expect(canvas.getByRole("img", { name: "图层组合底图" })).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "打开图层编辑器" })).toHaveAttribute(
+      "href", `/workspace/aigc/pipelines/${pipelineId}/nodes/${layerCanvas.id}/layers`
+    );
 
     const imageNode = page.locator(
       '.react-flow__node[data-id="auto-image"]'
@@ -303,6 +351,7 @@ async function verifyViewport(browserInstance, viewport) {
 }
 
 async function installRoutes(page) {
+  let decompositionPublished = false;
   await page.route("http://127.0.0.1:7777/event", (route) =>
     route.fulfill({ status: 204 })
   );
@@ -323,7 +372,15 @@ async function installRoutes(page) {
     })
   );
   await page.route(`**/api/aigc/pipelines/${pipelineId}`, (route) =>
-    json(route, pipeline)
+    json(route, decompositionPublished ? {
+      ...pipeline,
+      revision: pipeline.revision + 1,
+      definition: {
+        ...persistedDefinition,
+        nodes: [...persistedDefinition.nodes, layerCanvas],
+        edges: [...persistedDefinition.edges, layerEdge]
+      }
+    } : pipeline)
   );
   await page.route(`**/api/aigc/pipelines/${pipelineId}/runs*`, (route) =>
     json(route, {
@@ -333,14 +390,23 @@ async function installRoutes(page) {
       total: 2
     })
   );
-  await page.route(`**/api/aigc/runs/${runId}`, (route) =>
-    json(route, currentDetail)
-  );
+  await page.route(`**/api/aigc/runs/${runId}`, (route) => {
+    decompositionPublished = true;
+    return json(route, currentDetail);
+  });
   await page.route(`**/api/aigc/runs/${historicalRunId}`, (route) =>
     json(route, historicalDetail)
   );
   await page.route(/\/api\/assets(?:\?.*)?$/, (route) => json(route, []));
   await page.route(/\/api\/tools\/assets(?:\?.*)?$/, (route) => json(route, []));
+  for (const id of [layerSet.base_asset_id, layerSet.layers[0].asset_id]) {
+    await page.route(`**/api/aigc/pipelines/${pipelineId}/runs/${runId}/assets/${id}`, (route) =>
+      json(route, { id, mime_type: "image/png", url: `/api/assets/${id}/content` })
+    );
+    await page.route(`**/api/assets/${id}/content*`, (route) =>
+      route.fulfill({ body: imageBytes, contentType: "image/png" })
+    );
+  }
   for (const id of [
     "acceptance-materialized-image",
     "acceptance-secondary-image",
@@ -500,6 +566,8 @@ async function inspectLayout(page) {
     const width = document.documentElement.clientWidth;
     const controls = [...document.querySelectorAll("button, a, select")]
       .filter((element) => {
+        // Node controls live in a pannable viewport; only the fixed UI must fit.
+        if (element.closest(".react-flow__node")) return false;
         const box = element.getBoundingClientRect();
         const style = getComputedStyle(element);
         return (

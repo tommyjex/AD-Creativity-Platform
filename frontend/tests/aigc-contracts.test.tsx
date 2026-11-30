@@ -196,13 +196,14 @@ describe("AIGC contracts", () => {
       config: { operation: "image_to_image" }
     });
 
-    expect(AIGC_DEFAULT_IMAGE_OPERATION).toBe("text_to_image");
+    expect(AIGC_DEFAULT_IMAGE_OPERATION).toBe("image_to_image");
     store.getState().addNode("image_to_image");
     expect(store.getState().definition.nodes.at(-1)).toMatchObject({
       type: "image_to_image",
       config: {
         model: AIGC_DEFAULT_IMAGE_MODEL,
-        operation: "text_to_image",
+        operation: "image_to_image",
+        auto_route: true,
         generation_mode: "basic"
       }
     });

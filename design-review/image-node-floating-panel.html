@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图片生成浮层 · UI 评审稿</title>
+<style>
+:root{color-scheme:dark;--bg:#101317;--surface:#191d23;--field:#242931;--underside:#14181e;--ink:#edf0f5;--muted:#a9b3c1;--rule:#363e49;--accent:#86afff;--button:#185ed5;--green:#43b885;--blue-wash:#243857;--white:#fff;--black:#000;font:14px/1.5 "PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg)}
+button,input,select,textarea{font:inherit;color:inherit}
+button,select{cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{border:0}
+.review{max-width:1112px;padding:24px 24px 32px;margin:auto}
+.mast{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px}
+.eyebrow,.pill,.field-label,.status,.node-detail{color:var(--muted);font-size:12px}
+.eyebrow{letter-spacing:.12em}
+h1{font-size:clamp(23px,4vw,34px);letter-spacing:-.04em;margin:2px 0 0;line-height:1.25}
+.pill{padding:5px 10px;border:1px solid var(--rule);border-radius:6px;white-space:nowrap}
+.canvas{position:relative;border:1px solid var(--rule);border-radius:16px;padding:22px 12px;background:radial-gradient(circle,var(--rule) 1px,transparent 1.35px) 0 0 / 22px 22px,var(--bg)}
+.axis{position:absolute;left:50%;top:15px;bottom:12px;border-left:1px dashed var(--accent);opacity:.38;pointer-events:none}
+.canvas-caption{position:absolute;top:12px;left:14px;font-size:11px;letter-spacing:.08em;color:var(--muted)}
+.node{position:relative;margin:auto;width:min(260px,85%);border:1px solid var(--accent);border-radius:10px;background:var(--surface);padding:12px 14px;box-shadow:0 0 0 2px var(--blue-wash)}
+.node strong{font-weight:600}
+.node-detail{margin:5px 0 0}
+.node:after,.node:before{content:"";position:absolute;top:50%;width:9px;height:9px;border-radius:50%;background:var(--green);transform:translateY(-50%);box-shadow:0 0 0 3px var(--bg)}
+.node:before{left:-5px}.node:after{right:-5px}
+.panel{position:relative;margin:12px auto 0;width:min(680px,100%);border:1px solid var(--rule);border-radius:14px;background:var(--surface);box-shadow:0 14px 45px color-mix(in srgb,var(--black) 45%,transparent);overflow:hidden}
+.panel-head,.mode-row,.status{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.panel-head{padding:11px 16px;border-bottom:1px solid var(--rule)}
+h2{font-size:14px;margin:0;font-weight:650}
+.panel-head small,.route{font-size:11px;color:var(--muted)}
+.body{padding:13px 16px 10px}
+.segments{display:inline-flex;align-items:center;gap:3px;background:var(--underside);padding:3px;border:1px solid var(--rule);border-radius:8px}
+.segments button{min-height:28px;padding:3px 8px;border-radius:5px;background:transparent;color:var(--muted);white-space:nowrap;font-size:12px}
+.segments button[aria-pressed=true]{color:var(--ink);background:var(--blue-wash)}
+.materials{margin:12px 0 8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.materials .field-label{margin-right:4px}
+.tile{display:grid;place-items:center;width:45px;height:45px;background:var(--white);color:var(--black);font-size:10px;font-weight:850;letter-spacing:-.08em;border-radius:7px}
+.quiet{padding:5px 9px;background:transparent;border:1px solid var(--rule);border-radius:6px;color:var(--muted);font-size:12px}
+textarea{display:block;width:100%;min-height:66px;resize:vertical;background:transparent;border:0;padding:5px 0;margin-top:3px}
+.settings{background:var(--underside);padding:12px 16px 10px;border-top:1px solid var(--rule)}
+.fixed-fields,.sizes{display:grid;gap:8px;align-items:end}
+.fixed-fields{grid-template-columns:1.35fr 1fr 1fr}
+.sizes{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr) 86px;margin-top:8px}
+.settings label,.dimension-picker{min-width:0;display:grid;gap:4px}
+.field-label{display:block}
+select,input{height:34px;width:100%;min-width:0;background:var(--field);border:1px solid var(--rule);border-radius:7px;padding:0 8px;font-size:13px}
+select:disabled{color:var(--muted);cursor:default;opacity:1}
+.run{background:var(--button);min-height:34px;padding:5px 10px;border-radius:7px;font-weight:650;color:var(--white)}
+.status{justify-content:flex-start;min-height:18px;flex-wrap:wrap;margin-top:8px}
+.message{margin-left:auto}
+.notes{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px}
+.notes section{border-top:1px solid var(--rule);padding:10px 0 0}
+.notes h2{font-size:13px}
+.notes p{font-size:12px;color:var(--muted);margin:4px 0 0}
+[hidden]{display:none!important}
+@media(max-width:640px){
+  .review{padding:14px 10px 18px}
+  .canvas{padding:28px 10px 12px}
+  .canvas-caption{font-size:10px}
+  .panel-head,.body,.settings{padding-inline:12px}
+  .fixed-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fixed-fields label:first-child{grid-column:1/-1}
+  .sizes{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dimension-picker,.run{grid-column:1/-1}
+  .run,.segments button,select,input{min-height:40px}
+  .notes{grid-template-columns:1fr;gap:8px}
+  .message{margin-left:0}
+}
+</style>
+</head>
+<body>
+<main class="review">
+  <header class="mast">
+    <div><div class="eyebrow">AD CREATIVITY / 画布</div><h1>图片生成浮层</h1></div>
+    <span class="pill">UI 评审 · 01</span>
+  </header>
+  <section class="canvas" aria-label="配置浮层交互稿">
+    <div class="axis" aria-hidden="true"></div><div class="canvas-caption">虚线标示共用中心轴</div>
+    <div class="node"><strong>tineco红</strong><p class="node-detail" id="summary">生成图片 · 基础生图 · 1.5K</p></div>
+    <article class="panel" aria-label="tineco红配置">
+      <header class="panel-head"><h2>tineco红</h2><small>图片生成</small></header>
+      <div class="body">
+        <div class="mode-row">
+          <div class="segments" role="group" aria-label="工作模式">
+            <button type="button" id="generate" aria-pressed="true">生成图片</button>
+            <button type="button" id="layers" aria-pressed="false">图层拆分</button>
+          </div>
+          <span class="route" id="route">自动 · 图生图</span>
+        </div>
+        <div class="materials"><span class="field-label" id="media-label">参考图</span><span class="tile" aria-label="示例参考图文字标识">TINECO</span><button class="quiet" type="button" data-demo>＋ 上传</button><button class="quiet" type="button" data-demo>资产库</button></div>
+        <label class="field-label" for="prompt">提示词</label>
+        <textarea id="prompt" rows="2">把文字改成红色</textarea>
+      </div>
+      <div class="settings" aria-label="底部配置栏">
+        <div class="fixed-fields">
+          <label><span class="field-label">模型</span><select id="model"><option>Seedream 5.5</option><option>Seedream 5.0 Pro</option><option>Seedream 5.0 Flash</option></select><select id="split-model" hidden><option>Seedream 5.0 Pro</option></select></label>
+          <label id="type-field"><span class="field-label">生图类型</span><select id="type"><option>基础生图</option><option>RGBA 生图</option></select></label>
+          <label id="format-field"><span class="field-label">输出格式</span><select id="format"><option value="png">PNG</option><option value="jpeg">JPEG</option></select></label>
+          <label id="split-size-field" hidden><span class="field-label">拆分分辨率</span><select id="split-size"><option>自动</option><option>1K</option><option>1.5K</option><option>2K</option></select></label>
+        </div>
+        <div class="sizes" id="size-row">
+          <div class="dimension-picker" id="dimension-picker">
+            <span class="field-label">尺寸方式</span>
+            <div class="segments" role="group" aria-label="尺寸方式"><button type="button" id="preset" aria-pressed="true">分辨率档位</button><button type="button" id="pixels" aria-pressed="false">自定义像素</button></div>
+          </div>
+          <label data-size="preset"><span class="field-label">画幅比例</span><select id="ratio"><option>1:1</option><option>4:3</option><option>3:4</option><option>16:9</option><option>9:16</option></select></label>
+          <label data-size="preset"><span class="field-label">分辨率</span><select id="resolution"><option>1K</option><option selected>1.5K</option><option>2K</option></select></label>
+          <label data-size="pixels" hidden><span class="field-label">宽度（px）</span><input id="width" type="number" min="1" step="1" value="1536"></label>
+          <label data-size="pixels" hidden><span class="field-label">高度（px）</span><input id="height" type="number" min="1" step="1" value="1536"></label>
+          <button type="button" class="run" id="run" data-demo>▷ 生成</button>
+        </div>
+        <div class="status"><span>查看结果</span><span>·</span><span>查看运行</span><span class="message" role="status" id="message">设计预览</span></div>
+      </div>
+    </article>
+  </section>
+  <aside class="notes" aria-label="设计说明">
+    <section><h2>01 / 横向居中 · 桌面 680 px</h2><p>从 440 px 加宽至 680 px，按节点屏幕中心定位。优先下方，空间不足时可翻到上方；靠近边缘时收回画布内，保留 12 px 间距。</p></section>
+    <section><h2>02 / 两种尺寸模板</h2><p>档位：画幅＋分辨率。像素：宽度＋高度，画幅由像素决定。两种模板互斥，窄屏时参数换行，生成按钮独占末行。</p></section>
+    <section><h2>03 / 模型与格式约束</h2><p>Seedream 5.5 支持 RGBA，选中后锁定 PNG；切到不支持的模型时回到基础生图。图层拆分只显示模型和拆分分辨率。</p></section>
+  </aside>
+</main>
+<script>
+const el = (id) => document.getElementById(id);
+let dimensions = "preset";
+let isSplit = false;
+const update = (notice = "") => {
+  const capable = el("model").selectedIndex === 0;
+  const fellBack = !capable && el("type").selectedIndex === 1;
+  if (fellBack) el("type").selectedIndex = 0;
+  el("type").options[1].disabled = !capable;
+  const rgba = el("type").selectedIndex === 1;
+  if (rgba) el("format").value = "png";
+  el("format").disabled = rgba;
+  el("format").options[0].text = rgba ? "PNG（固定）" : "PNG";
+  for (const id of ["model","type-field","format-field","dimension-picker"]) el(id).hidden = isSplit;
+  for (const id of ["split-model","split-size-field"]) el(id).hidden = !isSplit;
+  el("generate").setAttribute("aria-pressed", !isSplit);
+  el("layers").setAttribute("aria-pressed", isSplit);
+  el("preset").setAttribute("aria-pressed", dimensions === "preset");
+  el("pixels").setAttribute("aria-pressed", dimensions === "pixels");
+  document.querySelectorAll("[data-size]").forEach((field) => {field.hidden = isSplit || dimensions !== field.dataset.size});
+  el("run").style.gridColumn = isSplit ? "-2 / -1" : "";
+  el("run").textContent = isSplit ? "▷ 拆分" : "▷ 生成";
+  el("route").textContent = isSplit ? "单张图片 · 输出图层" : "自动 · 图生图";
+  el("media-label").textContent = isSplit ? "源图" : "参考图";
+  const displaySize = dimensions === "preset" ? el("resolution").value : `${el("width").value} × ${el("height").value}`;
+  el("summary").textContent = isSplit ? `图层拆分 · ${el("split-size").value}` : `生成图片 · ${el("type").value} · ${displaySize}`;
+  el("message").textContent = notice || (fellBack ? "当前模型已切回基础生图" : rgba && !isSplit ? "RGBA 固定输出 PNG" : "设计预览");
+};
+el("generate").onclick = () => {isSplit = false; update()};
+el("layers").onclick = () => {isSplit = true; update()};
+el("preset").onclick = () => {dimensions = "preset"; update()};
+el("pixels").onclick = () => {dimensions = "pixels"; update()};
+for (const id of ["model","type","resolution","split-size","width","height"]) el(id).addEventListener("input", () => update());
+document.querySelectorAll("[data-demo]").forEach((button) => {button.onclick = () => update("评审稿不上传文件或提交任务")});
+update();
+</script>
+</body>
+</html>

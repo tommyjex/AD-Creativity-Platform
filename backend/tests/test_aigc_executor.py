@@ -2088,7 +2088,7 @@ def test_manual_retry_uses_frozen_custom_image_size_after_pipeline_change() -> N
             repository.update_aigc_pipeline(
                 pipeline.id,
                 AigcPipelineUpdate(
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                     name=pipeline.name,
                     definition=chain_definition(image_size="1920x1080"),
                 ),
@@ -2770,7 +2770,7 @@ def test_incremental_run_reuses_available_video_result() -> None:
             second = await runtime.submit_run(
                 pipeline.id,
                 AigcPipelineRunCreate(
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                     mode="from_node",
                     start_node_id="video-output",
                 ),
@@ -2856,7 +2856,7 @@ def test_video_enhancement_snapshot_hash_and_cache_reuse() -> None:
             second = await runtime.submit_run(
                 pipeline.id,
                 AigcPipelineRunCreate(
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                     mode="from_node",
                     start_node_id="video-output",
                 ),
@@ -3100,7 +3100,7 @@ def test_video_face_blur_snapshot_hash_cache_and_from_node_reuse() -> None:
             second = await runtime.submit_run(
                 pipeline.id,
                 AigcPipelineRunCreate(
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                     mode="from_node",
                     start_node_id="video-output",
                 ),
@@ -3990,7 +3990,7 @@ def test_incremental_run_reuses_valid_ancestor() -> None:
             second = await runtime.submit_run(
                 pipeline.id,
                 AigcPipelineRunCreate(
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                     mode="from_node",
                     start_node_id="image",
                 ),
@@ -4261,6 +4261,9 @@ def test_resolve_plain_edit_and_decomposition_params_by_operation() -> None:
     assert decomposition_params["source_asset_id"] == "asset-1"
     assert decomposition_params["prompt"] == ""
     assert decomposition_params["size"] == "auto"
+    assert decomposition_params["model"] == "doubao-seedream-5-5-261028"
+    assert "generation_mode" not in decomposition_params
+    assert "background" not in decomposition_params
 
 
 def test_resolve_layer_canvas_and_composite_params_preserves_snapshot_source() -> None:

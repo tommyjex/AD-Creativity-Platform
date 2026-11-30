@@ -20,7 +20,8 @@ import {
 
 const newImageConfig = {
   model: SEEDREAM_55_MODEL,
-  operation: "text_to_image",
+  operation: "image_to_image",
+  auto_route: true,
   generation_mode: "basic",
   aspect_ratio: "1:1",
   size: "2K",
@@ -29,7 +30,7 @@ const newImageConfig = {
 
 describe("image creation defaults versus historical compatibility", () => {
   it.each(["image_to_image", "text_to_image"] as const)(
-    "explicitly creates 5.5 basic text generation through %s",
+    "creates 5.5 basic generation with automatic routing through %s",
     (type) => {
       const store = createAigcEditorStore();
       store.getState().addNode(type, { x: 500, y: 300 });
@@ -110,7 +111,7 @@ describe("image creation defaults versus historical compatibility", () => {
     { operation: "image_edit", generation_mode: "rgba" },
     { operation: "layer_decomposition", generation_mode: "rgba" }
   ] as const)(
-    "switches new 5.5 $generation_mode generation to compatible 5Pro $operation without dropping graph data",
+    "switches new 5.5 $generation_mode generation to compatible $operation without dropping graph data",
     ({ operation, generation_mode }) => {
       const store = createAigcEditorStore();
       store.getState().addNode("text");
@@ -139,7 +140,8 @@ describe("image creation defaults versus historical compatibility", () => {
       expect(after.nodes[1]).toMatchObject({
         id: image.id, position: image.position, size: image.size,
         config: {
-          model: SEEDREAM_PRO_MODEL, operation, generation_mode: "basic",
+          model: operation === "layer_decomposition" ? SEEDREAM_55_MODEL : SEEDREAM_PRO_MODEL,
+          operation, generation_mode: "basic",
           size: operation === "layer_decomposition" ? "auto" : "2K"
         }
       });

@@ -9,7 +9,7 @@ import { AIGC_V2_NODE_REGISTRY } from "@/lib/aigc/node-registry";
 import { AIGC_V2_NODE_TYPES } from "@/lib/aigc/types";
 
 describe("AIGC definition v2 contract", () => {
-  it("registers the four unified modality nodes with optional single inputs", () => {
+  it("registers the five unified modality nodes with optional single inputs", () => {
     expect(AIGC_V2_NODE_REGISTRY.map((item) => item.type)).toEqual(
       AIGC_V2_NODE_TYPES
     );
@@ -21,7 +21,8 @@ describe("AIGC definition v2 contract", () => {
       "text",
       "image",
       "video",
-      "audio"
+      "audio",
+      "subtitle"
     ]);
     for (const item of modalities) {
       expect(item.executable).toBe(false);

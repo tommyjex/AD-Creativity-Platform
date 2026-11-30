@@ -85,7 +85,7 @@ describe("unified image generation contract", () => {
     for (const operation of operations) {
       expect(seedreamModelOptions(operation).some((option) =>
         option.value === SEEDREAM_55_MODEL
-      )).toBe(operation === "text_to_image" || operation === "image_to_image");
+      )).toBe(operation !== "image_edit");
     }
   });
 
@@ -100,9 +100,11 @@ describe("unified image generation contract", () => {
             model.id === SEEDREAM_DEFAULT_MODEL ||
             (model.id === SEEDREAM_55_MODEL &&
               (operation === "text_to_image" || operation === "image_to_image")) ||
+            (model.id === SEEDREAM_55_MODEL && operation === "layer_decomposition") ||
             (model.id !== SEEDREAM_55_MODEL && operation !== "layer_decomposition");
           const supported = supportsOperation &&
-            (mode === "basic" || model.id === SEEDREAM_55_MODEL);
+            (mode === "basic" || (model.id === SEEDREAM_55_MODEL &&
+              (operation === "text_to_image" || operation === "image_to_image")));
           expect(seedreamModelSupportsGenerationMode(model.id, operation, mode))
             .toBe(supported);
           if (supported) {
@@ -169,6 +171,7 @@ describe("unified image generation contract", () => {
       const migrated = migrateAigcDefinitionV2(source);
       expect(migrated.nodes[1]!.config).toMatchObject({
         operation: operation ?? "image_to_image", generation_mode: "basic",
+        model: operation === "layer_decomposition" ? SEEDREAM_55_MODEL : SEEDREAM_DEFAULT_MODEL,
         size: operation === "layer_decomposition" ? "auto" : "2K"
       });
       expect(migrated.edges).toEqual(source.edges);
@@ -196,6 +199,9 @@ describe("unified image generation contract", () => {
         `preserves invalid v${version} ${nodeType} draft size %j with a located issue`,
         (size) => {
           const source = legacyDefinition(version);
+          // This size-only fixture needs a valid plain-text wire, not an
+          // unresolved bbox reference to the model's own downstream output.
+          source.nodes[0]!.config.bbox_references = [];
           source.nodes[1]!.type = nodeType;
           const config = {
             model: SEEDREAM_55_MODEL,
@@ -277,7 +283,7 @@ describe("unified image generation contract", () => {
     { generation_mode: "transparent" }, { generation_mode: null },
     { model: SEEDREAM_DEFAULT_MODEL, generation_mode: "rgba" },
     { model: SEEDREAM_55_MODEL, operation: "image_edit" },
-    { model: SEEDREAM_55_MODEL, operation: "layer_decomposition" },
+    { model: SEEDREAM_55_MODEL, operation: "layer_decomposition", generation_mode: "rgba" },
     { operation: "image_edit", generation_mode: "rgba" },
     { aspect_ratio: "invalid" }, { format: "webp" }, { unexpected: true }
   ])("does not let an invalid draft size bypass other contract checks %j", (config) => {
@@ -343,7 +349,7 @@ describe("unified image generation contract", () => {
     expect(normalizeSeedreamImageConfig({
       ...rgba, operation: "layer_decomposition"
     }, "text_to_image")).toMatchObject({
-      model: SEEDREAM_DEFAULT_MODEL, generation_mode: "basic", size: "auto"
+      model: SEEDREAM_55_MODEL, generation_mode: "basic", size: "auto"
     });
     expect(normalizeSeedreamImageConfig({
       ...rgba, operation: "image_edit"
@@ -353,7 +359,9 @@ describe("unified image generation contract", () => {
   });
 
   it("activates prompt/image output for text generation and retains stale image edges", () => {
-    const definition = migrateAigcDefinitionV2(legacyDefinition());
+    const legacy = legacyDefinition();
+    legacy.nodes[0]!.config.bbox_references = [];
+    const definition = migrateAigcDefinitionV2(legacy);
     const node = definition.nodes[1];
     if (node?.type !== "image_to_image") throw new Error("unexpected node");
     expect(isSeedreamImageInputActive(node, "prompt", definition.edges)).toBe(true);

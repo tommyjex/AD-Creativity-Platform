@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { useEffect } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AigcEditor,
   connectionValidationFeedback,
@@ -231,7 +231,7 @@ vi.mock("@/components/workspace/canvas/node-canvas", async () => {
             选择画布节点
           </button>
           {nodes.map((node) => (
-            <span key={node.id}>
+            <span className="react-flow__node" data-id={node.id} key={node.id}>
               <button
                 aria-label={`选择节点 ${node.id}`}
                 onClick={() => reactFlowProps?.onNodeClick?.(null, node)}
@@ -1054,6 +1054,18 @@ function renderEditor(
   };
 }
 
+function getNodeExecutionButton() {
+  return screen.queryByTestId("aigc-model-config-execute") ??
+    screen.getByRole("button", { name: "从此节点运行" });
+}
+
+function clickInspectorTab(name: "结果" | "运行") {
+  if (!screen.queryByRole("tab", { name })) {
+    fireEvent.click(screen.getByRole("button", { name: name === "结果" ? "查看结果" : "查看运行" }));
+  }
+  fireEvent.click(screen.getByRole("tab", { name }));
+}
+
 function createEditorStore(
   entity: AigcPipeline | AigcPipelineTemplate,
   mode: "pipeline" | "template"
@@ -1811,11 +1823,20 @@ describe("AIGC editor store", () => {
 });
 
 describe("AIGC editor modes", () => {
+  afterEach(() => vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore());
   beforeEach(() => {
     permissionMocks.canWrite = true;
     vi.clearAllMocks();
     navigationMocks.push.mockReset();
     window.localStorage.clear();
+    // Model configuration uses real screen bounds, not graph coordinates.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const bounds = this.classList.contains("react-flow__node")
+        ? { left: 100, top: 100, width: 320, height: 240 }
+        : { left: 0, top: 0, width: 1440, height: 840 };
+      return { ...bounds, right: bounds.left + bounds.width, bottom: bounds.top + bounds.height,
+        x: bounds.left, y: bounds.top, toJSON: () => bounds } as DOMRect;
+    });
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query === "(min-width: 1024px)",
       media: query,
@@ -1845,6 +1866,360 @@ describe("AIGC editor modes", () => {
       ...template,
       revision: 4
     });
+  });
+
+  it("opens model configuration only from explicit clicks/details, never add or selection notifications", () => {
+    const { store } = renderEditor(pipeline, "pipeline", undefined, { openInspector: false });
+    act(() => store.getState().selectNode("model"));
+    expect(screen.queryByTestId("aigc-model-config-floating")).toBeNull();
+    act(() => store.getState().addNode("llm"));
+    const addedId = store.getState().selectedNodeId!;
+    expect(screen.queryByTestId("aigc-model-config-floating")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", addedId);
+    expect(screen.queryByTestId("aigc-inspector")).toBeNull();
+    act(() => store.getState().selectNode("model"));
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", addedId);
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 model" }));
+    expect(screen.getAllByTestId("aigc-model-config-floating")).toHaveLength(1);
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", "model");
+  });
+
+  it("keeps model drafts across switches, store refresh and deletion without persisting floating UI", () => {
+    const entity = disconnectedPipeline();
+    const { store } = renderEditor(entity, "pipeline", undefined, { openInspector: false });
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-a-model" }));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Draft A" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-b-model" }));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Draft B" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-a-model" }));
+    expect(screen.getByLabelText("提示词")).toHaveValue("Draft A");
+    act(() => store.getState().moveNode("flow-a-model", { x: 777, y: 888 }));
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", "flow-a-model");
+    expect(JSON.stringify(store.getState().definition)).not.toContain("floatingModel");
+    act(() => store.getState().removeNode("flow-a-model"));
+    expect(screen.queryByTestId("aigc-model-config-floating")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-b-model" }));
+    expect(screen.getByLabelText("提示词")).toHaveValue("Draft B");
+  });
+
+  it("suppresses drag-stop activation until the next pointer gesture and keeps the 4px threshold", () => {
+    renderEditor(pipeline, "pipeline", undefined, { openInspector: false });
+    expect(screen.getByTestId("node-canvas")).toHaveAttribute("data-node-drag-threshold", "4");
+    fireEvent.click(screen.getByRole("button", { name: "拖拽节点 model" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 model" }));
+    expect(screen.queryByTestId("aigc-model-config-floating")).toBeNull();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "选择节点 model" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 model" }));
+    expect(screen.getByTestId("aigc-model-config-floating")).toBeInTheDocument();
+  });
+
+  it("flushes latest local configuration before submitting once and leaves pending snapshots unchanged", async () => {
+    const entity = disconnectedPipeline();
+    const created = scopedRun(entity.definition, "local-run", 1, "flow-a-model", "queued");
+    const pending = deferred<AigcPipelineRunDetail>();
+    apiMocks.createAigcRun.mockReturnValue(pending.promise);
+    const { store } = renderEditor(entity, "pipeline", undefined, { openInspector: false });
+    await waitFor(() => expect(screen.getByTestId("aigc-command-execute")).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-a-model" }));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Latest local prompt" } });
+    fireEvent.click(screen.getByTestId("aigc-model-config-execute"));
+    await waitFor(() => expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1));
+    expect(apiMocks.updateAigcPipeline).toHaveBeenCalledWith(entity.id, expect.objectContaining({
+      definition: expect.objectContaining({ nodes: expect.arrayContaining([
+        expect.objectContaining({ id: "flow-a-model", config: expect.objectContaining({ local_prompt: "Latest local prompt" }) })
+      ]) })
+    }));
+    expect(apiMocks.updateAigcPipeline.mock.invocationCallOrder[0]).toBeLessThan(apiMocks.createAigcRun.mock.invocationCallOrder[0]);
+    expect(screen.getByTestId("aigc-model-config-execute")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("aigc-model-config-execute"));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Next run prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "关闭模型配置" }));
+    expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1);
+    expect(store.getState().definition.nodes.find((node) => node.id === "flow-a-model")?.config).toMatchObject({ local_prompt: "Next run prompt" });
+    await act(async () => pending.resolve(scopedRunDetail(created, "flow-a-model")));
+    expect(apiMocks.cancelAigcRun).not.toHaveBeenCalled();
+    expect(created.definition_snapshot).toEqual(entity.definition);
+  });
+
+  it.each([
+    ["llm", "local"],
+    ["image_to_image", "local"],
+    ["text_to_image", "local"],
+    ["video_generation", "local"],
+    ["video_enhancement", "local"],
+    ["video_face_blur", "local"],
+    ["video_subtitle_extraction", "local"],
+    ["llm", "wired"],
+    ["image_to_image", "wired"],
+    ["text_to_image", "wired"],
+    ["video_generation", "wired"],
+    ["video_enhancement", "wired"],
+    ["video_face_blur", "wired"],
+    ["video_subtitle_extraction", "wired"]
+  ] as const)("Task7 submits standalone %s with %s inputs through real editor preflight", async (type, inputMode) => {
+    const emptyEntity = {
+      ...pipeline,
+      definition: { schemaVersion: 2, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }
+    } as unknown as AigcPipeline;
+    const store = createEditorStore(emptyEntity, "pipeline");
+    store.getState().addNode(type);
+    const modelId = store.getState().selectedNodeId!;
+    const model = store.getState().definition.nodes.find((node) => node.id === modelId)!;
+    const isTool = ["video_enhancement", "video_face_blur", "video_subtitle_extraction"].includes(type);
+    const isImage = type === "image_to_image";
+    const localAssets = isTool ? { video: ["local-video"] }
+      : isImage ? { image: ["local-second", "local-first"] }
+      : type === "llm" ? { image: ["local-first"] }
+      : type === "video_generation" ? { first_frame: ["local-first"] } : {};
+    store.getState().updateNodeConfig(modelId, {
+      ...model.config,
+      ...(!isTool ? { local_prompt: "Task7 local prompt" } : {}),
+      local_asset_ids: localAssets,
+      ...(isImage ? { operation: "image_to_image" } : {}),
+      ...(type === "video_generation" ? { generation_mode: "first_frame" } : {})
+    } as AigcV2Node["config"]);
+    if (inputMode === "wired") {
+      const ports = isTool ? [["video", "video"]]
+        : isImage ? [["prompt", "text"], ["image", "image"]]
+        : type === "video_generation" ? [["first_frame", "image"]]
+        : type === "llm" ? [["prompt", "text"], ["image", "image"]]
+        : [["prompt", "text"]];
+      for (const [port, kind] of ports) {
+        store.getState().addNode(kind as "text" | "image" | "video");
+        const sourceId = store.getState().selectedNodeId!;
+        const source = store.getState().definition.nodes.find((node) => node.id === sourceId)!;
+        store.getState().updateNodeConfig(sourceId, {
+          ...source.config, ...(kind === "text" ? { text: "Task7 wired prompt" } : { asset_id: `wired-${kind}` })
+        } as AigcV2Node["config"]);
+        expect(store.getState().connect({
+          id: `${sourceId}-${port}`,
+          sourceNodeId: sourceId, sourceHandle: kind,
+          targetNodeId: modelId, targetHandle: port
+        })).toBe(true);
+      }
+    }
+    store.getState().selectNode(modelId);
+    const entity = { ...emptyEntity, definition: store.getState().definition } as unknown as AigcPipeline;
+    apiMocks.getAigcPipeline.mockResolvedValue(entity);
+    apiMocks.updateAigcPipeline.mockImplementation(async (_id, body) => ({
+      ...entity, ...body, revision: 4
+    }));
+    const created = scopedRun(entity.definition, "task7-run", 1, modelId, "queued");
+    apiMocks.createAigcRun.mockResolvedValue(scopedRunDetail(created, modelId));
+    apiMocks.getAigcRun.mockResolvedValue(scopedRunDetail(created, modelId));
+    const typedAssets = [
+      ["local-first", "image"], ["local-second", "image"], ["local-video", "video"],
+      ["wired-image", "image"], ["wired-video", "video"]
+    ].map(([id, kind]) => ({
+      id, project_id: null, type: `uploaded_${kind}`, category: null, status: "succeeded",
+      stage: null, url: `/api/assets/${id}/content`, object_key: id,
+      mime_type: kind === "image" ? "image/png" : "video/mp4", size_bytes: 1024,
+      source_task_id: null, metadata: {}, created_at: "2026-11-23T00:00:00Z",
+      updated_at: "2026-11-23T00:00:00Z"
+    }));
+    apiMocks.listAssets.mockResolvedValue(typedAssets);
+    renderEditor(entity, "pipeline", store, { openInspector: false });
+    await waitFor(() => expect(screen.getByTestId("aigc-command-execute")).toBeEnabled());
+    act(() => store.getState().setName("Task7 submission draft"));
+    fireEvent.click(screen.getByRole("button", { name: `选择节点 ${modelId}` }));
+    if (!isTool && inputMode === "local") {
+      fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Task7 latest local prompt" } });
+    }
+    fireEvent.click(screen.getByTestId("aigc-model-config-execute"));
+    await waitFor(() => expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1));
+    expect(apiMocks.createAigcRun).toHaveBeenCalledWith(entity.id, {
+      expected_revision: 4, mode: "from_node", start_node_id: modelId
+    }, expect.any(String));
+    const saved = apiMocks.updateAigcPipeline.mock.calls[0]![1].definition as AigcPipelineDefinitionV2;
+    const savedModel = saved.nodes.find((node) => node.id === modelId)!;
+    expect(savedModel.config).toMatchObject({
+      local_asset_ids: localAssets,
+      ...(!isTool ? { local_prompt: inputMode === "local" ? "Task7 latest local prompt" : "Task7 local prompt" } : {})
+    });
+    expect(saved.edges).toHaveLength(inputMode === "local" ? 0 : entity.definition.edges.length);
+    expect(apiMocks.updateAigcPipeline.mock.invocationCallOrder[0])
+      .toBeLessThan(apiMocks.createAigcRun.mock.invocationCallOrder[0]);
+  });
+
+  it("permits template model configuration but hides execution and concrete assets", () => {
+    const { store } = renderEditor(template, "template", undefined, { openInspector: false });
+    act(() => store.getState().addNode("llm"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Template local prompt" } });
+    expect(store.getState().definition.nodes.find((node) => node.id === store.getState().selectedNodeId)?.config).toMatchObject({ local_prompt: "Template local prompt" });
+    expect(screen.queryByTestId("aigc-model-config-execute")).toBeNull();
+    expect(screen.queryByLabelText("本地上传图片")).toBeNull();
+    expect(screen.getByText("模板不可执行，请先创建画布实例。")).toBeInTheDocument();
+  });
+
+  it("shows read-only model configuration without upload or execution controls", () => {
+    permissionMocks.canWrite = false;
+    renderEditor(disconnectedPipeline(), "pipeline", undefined, { openInspector: false });
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-a-model" }));
+    expect(screen.getByLabelText("提示词")).toHaveAttribute("readonly");
+    expect(screen.getByLabelText("System Prompt")).toBeDisabled();
+    expect(screen.getByLabelText("温度")).toBeDisabled();
+    expect(screen.queryByTestId("aigc-model-config-execute")).toBeNull();
+    expect(screen.queryByLabelText("本地上传图片")).toBeNull();
+  });
+
+  it("Task9 flushes a scoped LLM POST, then merges its successful GET output before the next local PUT", async () => {
+    const entity = disconnectedPipeline();
+    const pending = deferred<AigcPipelineRunDetail>();
+    let latest = structuredClone(entity);
+    apiMocks.getAigcPipeline.mockImplementation(async () => structuredClone(latest));
+    apiMocks.updateAigcPipeline.mockImplementation(async (_id, body) => {
+      if (body.expected_revision !== latest.revision) throw { status: 409 };
+      latest = { ...latest, ...body, revision: latest.revision + 1 };
+      return structuredClone(latest);
+    });
+    apiMocks.createAigcRun.mockReturnValue(pending.promise);
+    const { store } = renderEditor(entity, "pipeline", undefined, { openInspector: false });
+    await waitFor(() => expect(screen.getByTestId("aigc-command-execute")).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-a-model" }));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Submitted prompt" } });
+    fireEvent.click(screen.getByTestId("aigc-model-config-execute"));
+    await waitFor(() => expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1));
+    const submitted = structuredClone(latest.definition);
+    const run = scopedRun(submitted, "task9-post-success", 1, "flow-a-model", "succeeded");
+    run.pipeline_revision = latest.revision;
+    const definition = migrateAigcDefinitionV2(submitted);
+    definition.nodes.push({
+      id: "post-output", type: "text", position: { x: 400, y: 0 }, size: { width: 320, height: 240 },
+      config: { title: null, text: "Current run text", generated_by_model_node_id: "flow-a-model",
+        generated_output_handle: "text", generated_from_run_id: run.id }
+    });
+    definition.edges.push({ id: "post-edge", sourceNodeId: "flow-a-model", sourceHandle: "text",
+      targetNodeId: "post-output", targetHandle: "text" });
+    latest = { ...latest, definition, revision: latest.revision + 1 } as unknown as AigcPipeline;
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Pending next prompt" } });
+    act(() => store.getState().setViewport({ x: 12, y: 24, zoom: 0.8 }));
+    const detail = { run, nodes: [runNodeFixture("flow-a-model", {
+      status: "succeeded", result: { kind: "text", text: "Current run text", text_digest: null, assets: [] }
+    })] };
+    apiMocks.listAigcRuns.mockResolvedValue({ items: [run], page: 1, page_size: 100, total: 1 });
+    apiMocks.getAigcRun.mockResolvedValue(detail);
+    await act(async () => pending.resolve(detail));
+    await waitFor(() => expect(store.getState().definition.nodes.some((node) => node.id === "post-output")).toBe(true));
+    expect(screen.getByLabelText("提示词")).toHaveValue("Pending next prompt");
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", "flow-a-model");
+    expect(store.getState().selectedNodeId).toBe("flow-a-model");
+    expect(store.getState().definition.viewport).toEqual({ x: 12, y: 24, zoom: 0.8 });
+    await waitFor(() => expect(apiMocks.updateAigcPipeline).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    expect(apiMocks.updateAigcPipeline.mock.calls[1][1]).toMatchObject({
+      expected_revision: entity.revision + 2,
+      definition: { nodes: expect.arrayContaining([expect.objectContaining({ id: "post-output" })]),
+        edges: expect.arrayContaining([expect.objectContaining({ id: "post-edge" })]) }
+    });
+    expect(apiMocks.updateAigcPipeline.mock.invocationCallOrder[0]).toBeLessThan(apiMocks.createAigcRun.mock.invocationCallOrder[0]);
+    expect(latest.definition.nodes.some((node) => node.id === "post-output")).toBe(true);
+    expect(run.definition_snapshot).toEqual(submitted);
+  });
+
+  it.each(["llm", "video_subtitle_extraction", "image_to_image", "video_generation"] as const)(
+    "Task9 refreshes %s success through GET/rebase/pending PUT without losing output or floating draft",
+    async (type) => {
+      const empty = { ...pipeline, definition: {
+        schemaVersion: 2, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 }
+      } } as unknown as AigcPipeline;
+      const initialStore = createEditorStore(empty, "pipeline");
+      initialStore.getState().addNode(type);
+      const modelId = initialStore.getState().selectedNodeId!;
+      const entity = { ...empty, definition: initialStore.getState().definition } as unknown as AigcPipeline;
+      const outputType = type === "llm" ? "text" : type === "video_subtitle_extraction" ? "subtitle"
+        : type === "image_to_image" ? "image" : "video";
+      const run = scopedRun(entity.definition, "task9-success", 1, modelId, "succeeded");
+      const completion = deferred<AigcPipelineRunDetail>();
+      apiMocks.listAigcRuns.mockResolvedValue({ items: [run], page: 1, page_size: 100, total: 1 });
+      apiMocks.getAigcRun.mockReturnValue(completion.promise);
+      let latest = structuredClone(entity);
+      apiMocks.getAigcPipeline.mockImplementation(async () => structuredClone(latest));
+      apiMocks.updateAigcPipeline.mockImplementation(async (_id, body) => {
+        if (body.expected_revision !== latest.revision) throw { status: 409 };
+        latest = { ...latest, ...body, revision: latest.revision + 1 };
+        return structuredClone(latest);
+      });
+      const { store } = renderEditor(entity, "pipeline", undefined, { openInspector: false });
+      fireEvent.click(screen.getByRole("button", { name: `选择节点 ${modelId}` }));
+      await waitFor(() => expect(apiMocks.getAigcRun).toHaveBeenCalledWith(run.id));
+      act(() => {
+        const model = store.getState().definition.nodes.find((node) => node.id === modelId)!;
+        if (model.type === "video_subtitle_extraction") {
+          store.getState().updateNodeConfig(modelId, { ...model.config, local_asset_ids: { video: ["next-video"] } });
+        } else if (model.type === "llm" || model.type === "image_to_image" || model.type === "video_generation") {
+          store.getState().updateNodeConfig(modelId, { ...model.config, local_prompt: "Next run draft" });
+        }
+        store.getState().moveNode(modelId, { x: 42, y: 88 });
+        store.getState().setViewport({ x: 12, y: 24, zoom: 0.8 });
+      });
+      const remote = structuredClone(initialStore.getState().definition);
+      remote.nodes.push({
+        id: "task9-output", type: outputType, position: { x: 400, y: 0 }, size: { width: 320, height: 240 },
+        config: { title: null, ...(outputType === "text" ? { text: "Current run text" } : { asset_id: "current-result" }),
+          generated_by_model_node_id: modelId, generated_output_handle: outputType, generated_from_run_id: run.id }
+      } as AigcV2Node);
+      remote.edges.push({ id: "task9-edge", sourceNodeId: modelId, sourceHandle: outputType,
+        targetNodeId: "task9-output", targetHandle: outputType });
+      latest = { ...latest, definition: remote, revision: entity.revision + 1 } as unknown as AigcPipeline;
+      await act(async () => completion.resolve({ run, nodes: [runNodeFixture(modelId, {
+        status: "succeeded", result: { kind: outputType === "text" ? "text" : "assets",
+          text: outputType === "text" ? "Current run text" : null, text_digest: null, assets: [] }
+      })] }));
+      await waitFor(() => expect(store.getState().definition.nodes.some((node) => node.id === "task9-output")).toBe(true));
+      expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", modelId);
+      expect(store.getState().selectedNodeId).toBe(modelId);
+      expect(store.getState().definition.viewport).toEqual({ x: 12, y: 24, zoom: 0.8 });
+      expect(store.getState().definition.nodes.find((node) => node.id === modelId)?.config).toMatchObject(
+        type === "video_subtitle_extraction" ? { local_asset_ids: { video: ["next-video"] } } : { local_prompt: "Next run draft" }
+      );
+      await waitFor(() => expect(apiMocks.updateAigcPipeline).toHaveBeenCalled(), { timeout: 2_000 });
+      expect(latest.definition.nodes.some((node) => node.id === "task9-output")).toBe(true);
+      expect(latest.definition.edges.some((edge) => edge.id === "task9-edge")).toBe(true);
+      expect(apiMocks.updateAigcPipeline.mock.calls[0][1].expected_revision).toBe(entity.revision + 1);
+    }
+  );
+
+  it("preserves an open floating draft and viewport when server output nodes arrive", () => {
+    const entity = disconnectedPipeline();
+    const { store } = renderEditor(entity, "pipeline", undefined, { openInspector: false });
+    const remote = structuredClone(store.getState().definition);
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-a-model" }));
+    fireEvent.change(screen.getByLabelText("提示词"), { target: { value: "Unsaved local draft" } });
+    act(() => store.getState().setViewport({ x: 12, y: 24, zoom: 0.8 }));
+    remote.nodes.push({
+      id: "output", type: "text", position: { x: 400, y: 0 }, size: { width: 320, height: 240 },
+      config: { title: null, text: "Server output", generated_by_model_node_id: "flow-a-model",
+        generated_output_handle: "text", generated_from_run_id: "new-run" }
+    });
+    remote.edges.push({ id: "output-edge", sourceNodeId: "flow-a-model", sourceHandle: "text", targetNodeId: "output", targetHandle: "text" });
+    act(() => store.getState().applyServerRevision({
+      definition: remote, revision: entity.revision + 1, name: entity.name, description: entity.description ?? ""
+    }));
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", "flow-a-model");
+    expect(screen.getByLabelText("提示词")).toHaveValue("Unsaved local draft");
+    expect(store.getState().definition.viewport).toEqual({ x: 12, y: 24, zoom: 0.8 });
+    expect(store.getState().definition.nodes.some((node) => node.id === "output")).toBe(true);
+    expect(store.getState().selectedNodeId).toBe("flow-a-model");
+  });
+
+  it("routes subtitle configuration through the shared multiline SRT preview, not a media picker", async () => {
+    const subtitleDefinition: AigcPipelineDefinitionV2 = {
+      schemaVersion: 2, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
+      nodes: [{ id: "subtitles", type: "subtitle", position: { x: 0, y: 0 }, size: { width: 320, height: 240 },
+        config: { title: "Timed subtitles", asset_id: "srt-asset" } }]
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("1\n00:00:01,000 --> 00:00:02,000\nFirst line\nSecond line")
+    );
+    try {
+      renderEditor({ ...pipeline, definition: subtitleDefinition }, "pipeline", undefined, { openInspector: false });
+      fireEvent.click(screen.getByRole("button", { name: "选择节点 subtitles" }));
+      expect(await screen.findByText("First line Second line")).toHaveClass("whitespace-pre-wrap");
+      expect(screen.getByText("00:00:01,000 --> 00:00:02,000")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /下载字幕/ })).toHaveAttribute("download", expect.stringMatching(/\.srt$/));
+      expect(screen.queryByRole("button", { name: /从资产库选择/ })).toBeNull();
+    } finally { fetchSpy.mockRestore(); }
   });
 
   it("renders a viewer pipeline without editor commands, dragging, or autosave writes", async () => {
@@ -1923,19 +2298,19 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-a-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
 
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 flow-b-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeEnabled();
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(screen.getByText("流程 B 结果")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.click(screen.getByRole("button", { name: "取消运行" }));
     await waitFor(() => {
       expect(apiMocks.cancelAigcRun).toHaveBeenCalledWith(activeA.id);
@@ -2016,7 +2391,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 branch-a-output" })
     );
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     expect(await screen.findByAltText("分支 A 图片")).toHaveClass(
       "object-contain"
@@ -2029,13 +2404,13 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 branch-a-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeEnabled();
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 branch-b-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
   });
 
@@ -2094,7 +2469,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 branch-a-output" })
     );
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(await screen.findByAltText("分支 A 图片")).toHaveClass(
       "object-contain"
     );
@@ -2103,7 +2478,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 branch-b-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
   });
 
@@ -2142,7 +2517,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 branch-a-model" })
     );
-    fireEvent.click(screen.getByRole("button", { name: "从此节点运行" }));
+    fireEvent.click(getNodeExecutionButton());
     await waitFor(() => {
       expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1);
     });
@@ -2150,9 +2525,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 branch-b-model" })
     );
-    const executeBranchB = screen.getByRole("button", {
-      name: "从此节点运行"
-    });
+    const executeBranchB = getNodeExecutionButton();
     expect(executeBranchB).toBeEnabled();
     fireEvent.click(executeBranchB);
     await waitFor(() => {
@@ -2163,7 +2536,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 shared-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
 
     await act(async () => {
@@ -2210,7 +2583,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-b-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
   });
 
@@ -2264,7 +2637,7 @@ describe("AIGC editor modes", () => {
     });
     renderEditor(entity, "pipeline");
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.change(await screen.findByLabelText("运行历史"), {
       target: { value: historyA.id }
     });
@@ -2275,13 +2648,13 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 flow-a-model" })
     );
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(await screen.findByText("流程 A 历史结果")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 flow-b-model" })
     );
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(screen.getByText("流程 B 保留结果")).toBeInTheDocument();
     expect(screen.queryByText("流程 A 历史结果")).toBeNull();
   });
@@ -2322,7 +2695,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-a-model" })
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     );
     await waitFor(() => {
       expect(apiMocks.createAigcRun).toHaveBeenCalledTimes(1);
@@ -2332,9 +2705,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 flow-b-model" })
     );
-    const executeB = screen.getByRole("button", {
-      name: "从此节点运行"
-    });
+    const executeB = getNodeExecutionButton();
     expect(executeB).toBeEnabled();
     fireEvent.click(executeB);
     await waitFor(() => {
@@ -2377,7 +2748,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-b-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
 
     await act(async () => {
@@ -2434,7 +2805,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-b-model" })
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     );
 
     await waitFor(() => {
@@ -2488,7 +2859,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-a-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
     expect(screen.getByTestId("aigc-command-execute")).toBeDisabled();
   });
@@ -2508,7 +2879,7 @@ describe("AIGC editor modes", () => {
     );
     expect(screen.getByTestId("aigc-command-execute")).toBeDisabled();
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
 
     await act(async () => {
@@ -2551,7 +2922,7 @@ describe("AIGC editor modes", () => {
     apiMocks.getAigcRun.mockRejectedValue(new Error("detail failed"));
     renderEditor(entity, "pipeline");
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     expect(
       await screen.findByText("运行详情加载失败，正在重试。")
     ).toBeInTheDocument();
@@ -2559,7 +2930,7 @@ describe("AIGC editor modes", () => {
       screen.getByRole("button", { name: "选择节点 flow-a-model" })
     );
     expect(
-      screen.getByRole("button", { name: "从此节点运行" })
+      getNodeExecutionButton()
     ).toBeDisabled();
   });
 
@@ -2593,7 +2964,7 @@ describe("AIGC editor modes", () => {
         : failedDetail
     );
     const first = renderEditor(entity, "pipeline");
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.change(await screen.findByLabelText("运行历史"), {
       target: { value: failedA.id }
     });
@@ -2623,7 +2994,7 @@ describe("AIGC editor modes", () => {
     const pendingRetry = deferred<AigcPipelineRunDetail>();
     apiMocks.retryAigcRunNode.mockReturnValue(pendingRetry.promise);
     const second = renderEditor(entityB, "pipeline");
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     const retry = await screen.findByRole("button", {
       name: "重试节点：flow-b-model"
     });
@@ -2941,7 +3312,7 @@ describe("AIGC editor modes", () => {
     });
     renderEditor(entity, "pipeline");
 
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     expect(await screen.findByText("最终广告文案")).toBeInTheDocument();
     expect(screen.getByAltText("海报交付")).toHaveClass("object-contain");
@@ -3205,16 +3576,13 @@ describe("AIGC editor modes", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "选择画布节点" }));
-    expect(screen.getByTestId("aigc-inspector")).toHaveClass("w-80");
-    expect(screen.getByRole("tab", { name: "配置" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    expect(screen.queryByTestId("aigc-inspector")).toBeNull();
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", "model");
     fireEvent.click(screen.getByRole("button", { name: "点击画布空白" }));
     expect(screen.queryByTestId("aigc-inspector")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "选择画布节点" }));
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     expect(screen.getByRole("tab", { name: "运行" })).toHaveAttribute(
       "aria-selected",
       "true"
@@ -3223,7 +3591,7 @@ describe("AIGC editor modes", () => {
     expect(screen.queryByTestId("aigc-inspector")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "详情" }));
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(screen.getByRole("tab", { name: "结果" })).toHaveAttribute(
       "aria-selected",
       "true"
@@ -3232,11 +3600,8 @@ describe("AIGC editor modes", () => {
     expect(screen.queryByTestId("aigc-inspector")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "选择画布节点" }));
-    expect(screen.getByTestId("aigc-inspector")).toHaveClass("w-80");
-    expect(screen.getByRole("tab", { name: "配置" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    expect(screen.queryByTestId("aigc-inspector")).toBeNull();
+    expect(screen.getByTestId("aigc-model-config-floating")).toHaveAttribute("data-model-config-owner", "model");
   });
 
   it("keeps toolbar-only interactions out of the persistent draft", async () => {
@@ -3367,7 +3732,7 @@ describe("AIGC editor modes", () => {
     const initialViewport = store.getState().definition.viewport;
 
     fireEvent.click(screen.getByRole("button", { name: "选择画布节点" }));
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.click(screen.getByRole("button", { name: "打开节点库" }));
 
     expect(window.localStorage.getItem("aigc.node-palette.visible.v1")).toBe(
@@ -3434,7 +3799,7 @@ describe("AIGC editor modes", () => {
       type: "image_to_image",
       custom_name: null,
       position: { x: 288, y: 272 },
-      config: { operation: "text_to_image", generation_mode: "basic" }
+      config: { operation: "image_to_image", auto_route: true, generation_mode: "basic" }
     });
     expect(screen.queryByTestId("aigc-canvas-node-picker")).toBeNull();
   });
@@ -3516,17 +3881,10 @@ describe("AIGC editor modes", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开节点面板" }));
     fireEvent.click(screen.getByRole("button", { name: "打开检查器" }));
     expect(screen.queryByTestId("aigc-node-palette")).toBeNull();
-    expect(screen.getByTestId("aigc-inspector")).toHaveClass(
-      "w-[min(320px,100vw)]"
-    );
-    expect(
-      screen.queryByRole("button", { name: "打开节点面板" })
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "打开检查器" })
-    ).toBeNull();
+    expect(screen.queryByTestId("aigc-inspector")).toBeNull();
+    expect(screen.getByTestId("aigc-model-config-floating")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "关闭详情栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭模型配置" }));
     expect(
       screen.getByRole("button", { name: "打开节点面板" })
     ).toBeInTheDocument();
@@ -4261,6 +4619,7 @@ describe("AIGC editor modes", () => {
     );
 
     act(() => store.getState().selectNode("video-model"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
     const taskType = await screen.findByLabelText("任务类型");
     expect(taskType).toHaveValue("generate");
     fireEvent.change(taskType, { target: { value: "edit" } });
@@ -4300,6 +4659,7 @@ describe("AIGC editor modes", () => {
     });
 
     act(() => store.getState().selectNode("video-enhancement"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
     expect(await screen.findByLabelText("版本")).toHaveValue("standard");
     expect(screen.getByLabelText("场景")).toHaveValue("aigc");
     expect(screen.getByLabelText("色深")).toBeDisabled();
@@ -4408,6 +4768,7 @@ describe("AIGC editor modes", () => {
     });
 
     act(() => store.getState().selectNode("face-blur"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
     expect(await screen.findByLabelText("打码方式")).toHaveValue("mosaic");
     expect(screen.getByLabelText("打码强度")).toHaveValue("medium");
     expect(screen.getByLabelText("打码方式").closest("fieldset")).toBe(
@@ -4455,6 +4816,7 @@ describe("AIGC editor modes", () => {
   it("configures video generation and normalizes unsupported model values", async () => {
     const { store } = renderEditor(videoPipeline(), "pipeline");
     act(() => store.getState().selectNode("video-model"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
 
     fireEvent.change(screen.getByLabelText("分辨率"), {
       target: { value: "1080p" }
@@ -4520,6 +4882,7 @@ describe("AIGC editor modes", () => {
       "pipeline"
     );
     act(() => store.getState().selectNode("video-model"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
 
     fireEvent.change(screen.getByLabelText("生成模式"), {
       target: { value: "text_to_video" }
@@ -4608,6 +4971,7 @@ describe("AIGC editor modes", () => {
       expect(screen.getByTestId("aigc-command-execute")).toBeEnabled();
     });
     act(() => store.getState().selectNode("seedream"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
 
     const modelSelect = screen.getByLabelText("模型");
     expect(modelSelect).toHaveValue("doubao-seedream-5-0-pro-260628");
@@ -4621,16 +4985,13 @@ describe("AIGC editor modes", () => {
     });
     expect(modelSelect).toHaveValue("doubao-seedream-5-0-flash-260915");
     expect(
-      screen.getByText("Seedream 5.0 Flash", { selector: "p" })
-    ).toBeInTheDocument();
-    expect(
       store.getState().definition.nodes.find((node) => node.id === "seedream")
     ).toMatchObject({
       config: { model: "doubao-seedream-5-0-flash-260915" }
     });
 
     expect(
-      screen.getByRole("button", { name: "图生图" })
+      screen.getByRole("button", { name: "生成图片" })
     ).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getByRole("button", { name: "自定义像素" })
@@ -4662,7 +5023,7 @@ describe("AIGC editor modes", () => {
         name: "Seedream 5.0 Flash"
       })
     ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("拆分尺寸")).toHaveValue("auto");
+    expect(screen.getByLabelText("拆分分辨率")).toHaveValue("auto");
     expect(screen.queryByLabelText("画幅")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "自定义像素" })
@@ -4679,18 +5040,17 @@ describe("AIGC editor modes", () => {
     ).toBeInTheDocument();
     expect(apiMocks.createAigcRun).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "图片编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "生成图片" }));
     expect(
       store.getState().definition.nodes.find((node) => node.id === "seedream")
-    ).toMatchObject({ config: { operation: "image_edit", size: "2K" } });
-    expect(
-      screen.queryByRole("button", { name: "自定义像素" })
-    ).toBeNull();
+    ).toMatchObject({ config: { operation: "image_to_image", auto_route: true, size: "2K" } });
+    expect(screen.getByLabelText("分辨率")).toHaveValue("2K");
   });
 
   it("persists the selected text-to-image Seedream model", () => {
     const { store } = renderEditor(pipeline, "pipeline");
     act(() => store.getState().selectNode("model"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
 
     const modelSelect = screen.getByLabelText("模型");
     fireEvent.change(modelSelect, {
@@ -4711,6 +5071,7 @@ describe("AIGC editor modes", () => {
       expect(screen.getByTestId("aigc-command-execute")).toBeEnabled();
     });
     act(() => store.getState().selectNode("model"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
 
     fireEvent.click(screen.getByRole("button", { name: "自定义像素" }));
     fireEvent.change(screen.getByLabelText("宽度"), {
@@ -4799,6 +5160,7 @@ describe("AIGC editor modes", () => {
       "pipeline"
     );
     act(() => store.getState().selectNode("seedream"));
+    fireEvent.click(screen.getByRole("button", { name: "详情" }));
     expect(
       await screen.findByText("图层拆分仅支持 PNG/JPEG 图片")
     ).toBeInTheDocument();
@@ -4823,7 +5185,7 @@ describe("AIGC editor modes", () => {
 
     expect(
       await screen.findByText(
-        "生视频节点（video-model）：文生视频模式必须连接提示词"
+        "生视频节点（video-model）：文生视频模式必须填写或连接提示词"
       )
     ).toBeInTheDocument();
     expect(apiMocks.createAigcRun).not.toHaveBeenCalled();
@@ -4943,7 +5305,7 @@ describe("AIGC editor modes", () => {
     });
     renderEditor(pipeline, "pipeline");
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
 
     const historyOption = await screen.findByRole("option", {
       name: `#7 · 失败 · ${formatAigcLogTime(run.created_at)}`
@@ -5033,7 +5395,7 @@ describe("AIGC editor modes", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("json_parser_result_not_array")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     const nodeLog = await screen.findByRole("group", {
       name: "节点日志：parser"
     });
@@ -5089,7 +5451,7 @@ describe("AIGC editor modes", () => {
     });
     renderEditor(pipeline, "pipeline");
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     const activeSummary = await screen.findByLabelText("Run 时间摘要");
     expect(within(activeSummary).getAllByText("进行中")).toHaveLength(2);
     expect(screen.queryByText("历史运行失败")).toBeNull();
@@ -5175,7 +5537,7 @@ describe("AIGC editor modes", () => {
     await waitFor(() => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith("run-download");
     });
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     const downloads = await screen.findAllByRole("link", {
       name: "下载图片"
@@ -5315,7 +5677,7 @@ describe("AIGC editor modes", () => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith(run.id);
     });
     act(() => store.getState().selectNode("composite"));
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     expect(await screen.findByAltText("生成结果 1")).toHaveAttribute(
       "src",
@@ -5442,7 +5804,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 video-model" })
     );
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     const tailCard = await screen.findByRole("group", { name: "视频尾帧" });
     const video = document.querySelector("video");
@@ -5579,7 +5941,7 @@ describe("AIGC editor modes", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "选择节点 video-model" })
     );
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     await waitFor(() => {
       expect(document.querySelector("video")).not.toBeNull();
     });
@@ -5588,14 +5950,14 @@ describe("AIGC editor modes", () => {
       screen.queryByText("结果资产已不可用，资产可能已删除或无权访问")
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.change(await screen.findByLabelText("运行历史"), {
       target: { value: historicalRun.id }
     });
     await waitFor(() => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith(historicalRun.id);
     });
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     await waitFor(() => {
       expect(document.querySelector("video")).not.toBeNull();
     });
@@ -5724,7 +6086,7 @@ describe("AIGC editor modes", () => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith(latestRun.id);
     });
     fireEvent.click(screen.getByRole("button", { name: "详情" }));
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     const video = await screen.findByLabelText("播放视频：广告成片");
     expect(video).toHaveAttribute("controls");
     expect(video).toHaveAttribute("playsinline");
@@ -5742,14 +6104,14 @@ describe("AIGC editor modes", () => {
       screen.queryByRole("button", { name: "放大预览：广告成片" })
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.change(await screen.findByLabelText("运行历史"), {
       target: { value: oldRun.id }
     });
     await waitFor(() => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith(oldRun.id);
     });
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     expect(
       await screen.findByText("历史结果已不可用，资产可能已删除或无权访问")
@@ -5833,7 +6195,7 @@ describe("AIGC editor modes", () => {
       "pipeline"
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(
       await screen.findByLabelText("播放视频：人脸打码结果-1")
     ).toHaveClass("object-contain");
@@ -5845,14 +6207,14 @@ describe("AIGC editor modes", () => {
       screen.getByRole("link", { name: "下载视频" })
     ).toHaveAttribute("download", "人脸打码结果.mp4");
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.change(await screen.findByLabelText("运行历史"), {
       target: { value: historicalRun.id }
     });
     await waitFor(() => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith(historicalRun.id);
     });
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     const historicalMetadata = await screen.findByLabelText("视频输出信息");
     expect(historicalMetadata).toHaveTextContent("时长8s");
@@ -5961,7 +6323,7 @@ describe("AIGC editor modes", () => {
       "pipeline"
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(
       await screen.findByLabelText("播放视频：多轨剪辑成片-1")
     ).toHaveClass("object-contain");
@@ -5985,14 +6347,14 @@ describe("AIGC editor modes", () => {
     expect(execution).toHaveTextContent("Attempt#2");
     expect(execution).toHaveTextContent("Request IDmediakit-request-5");
 
-    fireEvent.click(screen.getByRole("tab", { name: "运行" }));
+    clickInspectorTab("运行");
     fireEvent.change(await screen.findByLabelText("运行历史"), {
       target: { value: historicalRun.id }
     });
     await waitFor(() => {
       expect(apiMocks.getAigcRun).toHaveBeenCalledWith(historicalRun.id);
     });
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
     expect(
       await screen.findByText(
         "历史结果已不可用，资产可能已删除或无权访问"
@@ -6091,7 +6453,7 @@ describe("AIGC editor modes", () => {
       "pipeline"
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "结果" }));
+    clickInspectorTab("结果");
 
     expect(await screen.findByText("复用")).toBeInTheDocument();
     expect(

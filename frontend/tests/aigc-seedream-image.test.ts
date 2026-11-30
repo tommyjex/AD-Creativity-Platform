@@ -148,9 +148,13 @@ describe("Seedream image modes", () => {
     )?.inputs.find((port) => port.id === "image");
 
     expect(imagePort && seedreamImageInputLimit(node, imagePort)).toBe(1);
-    expect(
-      validateSeedreamImageDefinition(definition(node, [edge("image", "image")]))
-    ).toEqual([]);
+    const current = definition(node, [edge("image", "image")]);
+    current.nodes.push({
+      id: "image-source", type: "image_input",
+      position: { x: 0, y: 0 }, size: { width: 240, height: 160 },
+      config: { asset_id: "reference" }
+    });
+    expect(validateSeedreamImageDefinition(current)).toEqual([]);
     expect(isSeedreamImageOutputActive(node, "layers", [])).toBe(true);
   });
 

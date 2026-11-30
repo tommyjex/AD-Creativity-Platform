@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import pytest
 
 from backend.app.repositories import InMemoryRepository
 from backend.app.schemas import (
+    AigcLayerSet,
     AigcPipelineCreate,
     AigcPipelineDefinitionV2,
     AigcPipelineRunCreate,
@@ -21,7 +23,9 @@ from backend.app.schemas import (
 from backend.app.services.aigc_executor import AigcPipelineRuntime
 from backend.app.services.aigc_pipeline import AigcPipelineService
 
-from backend.tests.test_aigc_executor import BlockingGateway, FakeGateway, edge, node
+from backend.tests.test_aigc_executor import (
+    BlockingGateway, FakeGateway, edge, layer_set_payload, node,
+)
 
 
 def _image_definition() -> AigcPipelineDefinitionV2:
@@ -169,6 +173,73 @@ def test_executor_materializes_success_and_reuse_without_extra_attempt() -> None
     assert second_model.status == AigcRunNodeStatus.REUSED
     assert second_model.attempts == []
     assert gateway.calls == {"model": 1}
+
+
+def test_decomposition_creates_a_connected_canvas_and_reuses_it() -> None:
+    async def scenario():
+        repository = InMemoryRepository()
+        layer_set = AigcLayerSet.model_validate(layer_set_payload())
+        for asset_id in ("source-asset", "base-asset", "layer-asset"):
+            _create_asset(repository, asset_id, AssetType.GENERATED_IMAGE, "image/png")
+        pipeline = AigcPipelineService(repository).create_pipeline(
+            AigcPipelineCreate(
+                name="layer decomposition",
+                definition=AigcPipelineDefinitionV2.model_validate({
+                    "schemaVersion": 2,
+                    "nodes": [
+                        node("input", "image", 0, config={"asset_id": "source-asset"}),
+                        node("model", "image_to_image", 300, config={
+                            "operation": "layer_decomposition",
+                        }),
+                    ],
+                    "edges": [edge("input-model", "input", "image", "model", "image")],
+                }),
+            )
+        )
+        gateway = FakeGateway(results_by_node={
+            "model": AigcTaskResult(kind=AigcResultKind.LAYER_SET, layer_set=layer_set),
+        })
+        runtime = AigcPipelineRuntime(repository, gateway)  # type: ignore[arg-type]
+        try:
+            first = await runtime.submit_run(
+                pipeline.id,
+                AigcPipelineRunCreate(expected_revision=0, mode="full"),
+                idempotency_key="layers-success",
+            )
+            await runtime.wait_until_idle()
+            persisted = repository.get_aigc_pipeline(pipeline.id)
+            assert persisted.revision == 1
+            canvas, = [n for n in persisted.definition.nodes if n.type == "layer_canvas"]
+            link, = [e for e in persisted.definition.edges if e.target_node_id == canvas.id]
+            assert (link.source_node_id, link.source_handle, link.target_handle) == (
+                "model", "layers", "layers",
+            )
+            assert not any(
+                n.node_id == canvas.id for n in repository.get_aigc_run(first.run.id).nodes
+            )
+
+            second = await runtime.submit_run(
+                pipeline.id,
+                AigcPipelineRunCreate(
+                    expected_revision=persisted.revision,
+                    mode="from_node",
+                    start_node_id=canvas.id,
+                ),
+                idempotency_key="layers-reuse",
+            )
+            await runtime.wait_until_idle()
+            by_id = {n.node_id: n for n in repository.get_aigc_run(second.run.id).nodes}
+            assert by_id["model"].status == AigcRunNodeStatus.REUSED
+            assert by_id[canvas.id].status == AigcRunNodeStatus.SUCCEEDED
+            assert by_id[canvas.id].result.layer_set.parent_layer_set_id == layer_set.id
+            assert gateway.calls == {"model": 1}
+            current = repository.get_aigc_pipeline(pipeline.id)
+            assert current.revision == persisted.revision
+            assert current.definition == persisted.definition
+        finally:
+            await runtime.stop()
+
+    _run(scenario)
 
 
 def test_executor_video_uses_primary_video_and_ignores_tail_image() -> None:
@@ -402,3 +473,83 @@ def test_executor_cancellation_rejects_late_materializable_result() -> None:
     assert model.result.kind == AigcResultKind.NONE
     assert pipeline.revision == 0
     assert len(pipeline.definition.nodes) == 2
+
+
+@pytest.mark.parametrize("source_type", ["llm", "video_subtitle_extraction"])
+def test_executor_text_subtitle_success_and_cache_hooks(source_type) -> None:
+    async def scenario():
+        repository = InMemoryRepository()
+        is_text = source_type == "llm"
+        if not is_text:
+            _create_asset(repository, "input", AssetType.UPLOADED_VIDEO, "video/mp4")
+            _create_asset(repository, "srt", AssetType.SUBTITLE, "application/x-subrip")
+        result = (
+            AigcTaskResult(kind="text", text="generated text") if is_text else
+            AigcTaskResult(kind="assets", assets=[
+                AigcResultAsset(
+                    asset_id="srt", ordinal=0, mime_type="application/x-subrip",
+                )
+            ])
+        )
+        definition = AigcPipelineDefinitionV2.model_validate({
+            "schemaVersion": 2,
+            "nodes": [
+                node("model", source_type, 300, config=(
+                    {"local_prompt": "generate text"} if is_text else
+                    {"local_asset_ids": {"video": ["input"]}}
+                )),
+                node("manual", "text" if is_text else "subtitle", 620),
+            ],
+            "edges": [edge(
+                "manual-edge", "model", "text" if is_text else "subtitle",
+                "manual", "text" if is_text else "subtitle",
+            )],
+        })
+        pipeline = AigcPipelineService(repository).create_pipeline(
+            AigcPipelineCreate(name="new modality hooks", definition=definition)
+        )
+        gateway = FakeGateway(results_by_node={"model": result})
+        runtime = AigcPipelineRuntime(repository, gateway)  # type: ignore[arg-type]
+        try:
+            first = await runtime.submit_run(
+                pipeline.id, AigcPipelineRunCreate(expected_revision=0, mode="full"),
+                idempotency_key="fresh",
+            )
+            await runtime.wait_until_idle()
+            after_first = repository.get_aigc_pipeline(pipeline.id)
+            generated = next(
+                n for n in after_first.definition.nodes
+                if n.id not in {"model", "manual"}
+            )
+            second = await runtime.submit_run(
+                pipeline.id,
+                AigcPipelineRunCreate(
+                    expected_revision=after_first.revision, mode="from_node",
+                    start_node_id=generated.id,
+                ),
+                idempotency_key="cache",
+            )
+            await runtime.wait_until_idle()
+            after_second = repository.get_aigc_pipeline(pipeline.id)
+            restored = next(n for n in after_second.definition.nodes if n.id == generated.id)
+            assert repository.get_aigc_run(first.run.id).run.status.value == "succeeded"
+            cached = repository.get_aigc_run(second.run.id)
+            cached_model = next(n for n in cached.nodes if n.node_id == "model")
+            assert cached_model.status == AigcRunNodeStatus.REUSED
+            assert cached_model.attempts == []
+            assert gateway.calls == {"model": 1}
+            assert restored.config.generated_from_run_id == second.run.id
+            assert restored.config.generated_by_model_node_id == "model"
+            assert getattr(restored.config, "text" if is_text else "asset_id") == (
+                "generated text" if is_text else "srt"
+            )
+            assert len(after_second.definition.nodes) == 3
+            assert after_second.definition.edges == after_first.definition.edges
+            assert any(e.id == "manual-edge" for e in after_second.definition.edges)
+            assert after_second.revision == after_first.revision + 1
+            assert {n.id for n in cached.run.definition_snapshot.nodes} == {
+                "model", "manual", generated.id,
+            }
+        finally:
+            await runtime.stop()
+    _run(scenario)

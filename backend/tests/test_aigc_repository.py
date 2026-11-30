@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Protocol
 
 import pytest
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import ORMExecuteState
 
@@ -506,7 +506,8 @@ def test_sql_repository_separates_generation_source_fk_from_aigc_provenance(
 
     if engine.dialect.name == "sqlite":
         with engine.connect() as connection:
-            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            # SQLite ignores this PRAGMA inside a transaction.
+            connection.connection.driver_connection.execute("PRAGMA foreign_keys=ON")
 
     pipeline = create_pipeline(mysql_repository)
     detail = create_run(mysql_repository, pipeline)
@@ -1622,8 +1623,10 @@ def test_node_name_patches_preserve_latest_definition_and_increment_revision(
     )["nodes"][0]["config"]
 
 
+@pytest.mark.parametrize("_iteration", range(20))
 def test_concurrent_node_name_patches_merge_without_lost_updates(
     aigc_repository: AigcRepositoryContract,
+    _iteration: int,
 ) -> None:
     pipeline = create_pipeline(
         aigc_repository,
@@ -1632,7 +1635,7 @@ def test_concurrent_node_name_patches_merge_without_lost_updates(
     barrier = Barrier(2)
 
     def patch(node_id: str, name: str) -> None:
-        barrier.wait()
+        barrier.wait(timeout=5)
         aigc_repository.patch_aigc_pipeline_node_custom_name(
             pipeline.id,
             node_id,
@@ -1654,6 +1657,83 @@ def test_concurrent_node_name_patches_merge_without_lost_updates(
         for node in current.definition.nodes
         if node.id in {"model", "model-2"}
     } == {"model": "首图", "model-2": "细节图"}
+
+
+def test_sqlite_fixture_reuses_writer_bind_and_allows_nested_reads(
+    mysql_repository: MySQLRepository,
+    mysql_session_factory,
+) -> None:
+    pipeline = create_pipeline(mysql_repository)
+    engine = mysql_session_factory.kw["bind"]
+    begins = []
+
+    def record_begin(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement in {"BEGIN", "BEGIN IMMEDIATE"}:
+            begins.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_begin)
+    try:
+        with mysql_session_factory.begin() as writer:
+            assert writer.get_bind() is writer.get_bind()
+            assert writer.execute(text("SELECT 1")).scalar_one() == 1
+            assert writer.connection().connection.driver_connection.in_transaction
+            assert mysql_repository.get_aigc_pipeline(pipeline.id) == pipeline
+            assert writer.execute(text("SELECT 1")).scalar_one() == 1
+        assert begins == ["BEGIN IMMEDIATE", "BEGIN"]
+    finally:
+        event.remove(engine, "before_cursor_execute", record_begin)
+
+
+def test_sqlite_fixture_locks_before_pipeline_read(
+    mysql_repository: MySQLRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipeline = create_pipeline(
+        mysql_repository,
+        pipeline_definition=_generated_media_definition(),
+    )
+    first_read = Event()
+    second_started = Event()
+    second_read = Event()
+    lock = mysql_repository._lock_aigc_pipeline
+    revisions = []
+
+    def observed_lock(session, pipeline_id):
+        is_second = first_read.is_set()
+        if is_second:
+            second_started.set()
+        row = lock(session, pipeline_id)
+        revisions.append(row.revision)
+        assert session.connection().connection.driver_connection.in_transaction
+        if is_second:
+            second_read.set()
+        else:
+            first_read.set()
+            assert second_started.wait(timeout=5)
+            # A second lock attempt must not read the first writer's stale row.
+            assert not second_read.wait(timeout=0.2)
+        return row
+
+    monkeypatch.setattr(mysql_repository, "_lock_aigc_pipeline", observed_lock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            mysql_repository.patch_aigc_pipeline_node_custom_name,
+            pipeline.id, "model", "first",
+        )
+        assert first_read.wait(timeout=5)
+        second = pool.submit(
+            mysql_repository.patch_aigc_pipeline_node_custom_name,
+            pipeline.id, "model-2", "second",
+        )
+        first.result(timeout=10)
+        second.result(timeout=10)
+    assert revisions == [0, 1]
+    current = mysql_repository.get_aigc_pipeline(pipeline.id)
+    assert current.revision == 2
+    assert {
+        node.id: node.custom_name for node in current.definition.nodes
+        if node.id in {"model", "model-2"}
+    } == {"model": "first", "model-2": "second"}
 
 
 def test_generated_media_commit_overwrites_name_and_publishes_assets_atomically(

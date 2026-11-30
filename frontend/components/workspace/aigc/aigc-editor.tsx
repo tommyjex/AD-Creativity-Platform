@@ -59,8 +59,12 @@ import {
   AigcNodeContextMenu,
   type AigcContextMenuPosition
 } from "@/components/workspace/aigc/aigc-canvas-context-menu";
-import { AigcImageDimensionsField } from "@/components/workspace/aigc/aigc-image-dimensions-field";
+import { AigcImageDimensionsField, AigcImageFormatField, AigcImageSelectField } from "@/components/workspace/aigc/aigc-image-dimensions-field";
+import { SEEDREAM_IMAGE_ASPECT_RATIOS, SEEDREAM_IMAGE_PRESET_SIZES } from "@/lib/aigc/image-dimensions";
 import { AigcMediaAssetDialog } from "@/components/workspace/aigc/aigc-media-asset-dialog";
+import { AigcModelConfigFloating, isModelConfigInteractiveTarget } from "@/components/workspace/aigc/aigc-model-config-floating";
+import { AigcModelLocalInputs } from "@/components/workspace/aigc/aigc-model-local-inputs";
+import { AigcSubtitlePreview } from "@/components/workspace/aigc/aigc-subtitle-preview";
 import { AIGC_NODE_DRAG_THRESHOLD } from "@/components/workspace/aigc/aigc-node-gesture";
 import {
   AigcPromptEditor,
@@ -139,7 +143,6 @@ import {
   isAigcRgbaImageAsset,
   getAigcAudioDownload,
   getAigcImageDownload,
-  getAigcSubtitleDownload,
   getAigcVideoDownload
 } from "@/lib/aigc/download";
 import { isSelectableMediaAsset } from "@/lib/aigc/media-assets";
@@ -165,11 +168,13 @@ import {
 import {
   isSeedreamImageEdgeIncompatible,
   normalizeSeedreamImageConfig,
+  enableSeedreamAutoRoute,
+  seedreamReferenceCount,
   validateLayerDecompositionAssets,
   validateSeedreamImageDefinition
 } from "@/lib/aigc/seedream-image";
 import {
-  SEEDREAM_MODELS,
+  SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL,
   seedreamModelOptions,
   seedreamModelSupportsGenerationMode,
   type SeedreamModel
@@ -231,7 +236,6 @@ import {
 import { AIGC_MODEL_OUTPUT_MATERIALIZATION } from "@/lib/aigc/types";
 import type {
   AigcEdge,
-  AigcImageOperation,
   AigcV2NodeType,
   AigcPipeline,
   AigcPipelineDefinition,
@@ -247,7 +251,7 @@ import type {
   VideoFaceBlurConfig
 } from "@/lib/aigc/types";
 import type { Asset, ReferenceAssetKind } from "@/lib/api-types";
-import { getSafeAssetContentUrl } from "@/lib/asset-display";
+import { getAssetContentUrlById, getSafeAssetContentUrl } from "@/lib/asset-display";
 import {
   SEEDANCE_ASPECT_RATIOS,
   SEEDANCE_CAPABILITIES,
@@ -379,24 +383,6 @@ function AigcEditorContent({
         equals: editorDraftsEqual,
         getErrorMessage: autosaveErrorMessage,
         save: async ({ expectedRevision, snapshot }) => {
-          // #region debug-point C:autosave-payload
-          void fetch("http://127.0.0.1:7777/event", {
-            method: "POST",
-            body: JSON.stringify({
-              sessionId: "pipeline-nodes-missing",
-              runId: "post-fix",
-              hypothesisId: "C",
-              location: "frontend/components/workspace/aigc/aigc-editor.tsx:autosave",
-              msg: "[DEBUG] Autosave pipeline payload",
-              data: {
-                entityId: entity.id,
-                expectedRevision,
-                nodeIds: snapshot.definition.nodes.map((node) => node.id)
-              },
-              ts: Date.now()
-            })
-          }).catch(() => {});
-          // #endregion
           const saved =
             mode === "template"
               ? await apiClient.updateAigcTemplate(entity.id, {
@@ -446,6 +432,14 @@ function AigcEditorContent({
   );
   const pendingRunStartsRef = useRef(pendingRunStarts);
   const [openPanel, setOpenPanel] = useState<EditorPanel>(null);
+  const [floatingModelId, setFloatingModelId] = useState<string | null>(null);
+  const draggedNodeRef = useRef<string | null>(null);
+  const closeModelConfig = useCallback(() => setFloatingModelId(null), []);
+  useEffect(() => editorStore.subscribe((state) => {
+    if (floatingModelId && !state.definition.nodes.some((node) =>
+      node.id === floatingModelId && AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.category === "model"
+    )) closeModelConfig();
+  }), [closeModelConfig, editorStore, floatingModelId]);
   const [desktopNodePaletteVisible, setDesktopNodePaletteVisible] =
     useState(readNodePaletteVisibility);
   const hydrated = useSyncExternalStore(
@@ -621,29 +615,6 @@ function AigcEditorContent({
   useEffect(() => {
     const server = pipelineQuery.data;
     if (mode !== "pipeline" || !server) return;
-    // #region debug-point B-C:server-rebase
-    void fetch("http://127.0.0.1:7777/event", {
-      method: "POST",
-      body: JSON.stringify({
-        sessionId: "pipeline-nodes-missing",
-        runId: "post-fix",
-        hypothesisId: "B-C",
-        location: "frontend/components/workspace/aigc/aigc-editor.tsx:server-rebase",
-        msg: "[DEBUG] Rebase server revision into editor",
-        data: {
-          entityId: entity.id,
-          editorRevision: editorStore.getState().revision,
-          serverRevision: server.revision,
-          editorDirty: editorStore.getState().dirty,
-          editorNodeIds: editorStore
-            .getState()
-            .definition.nodes.map((node) => node.id),
-          serverNodeIds: server.definition.nodes.map((node) => node.id)
-        },
-        ts: Date.now()
-      })
-    }).catch(() => {});
-    // #endregion
     const authoritativeNodeNames = new Map(
       authoritativeNodeNamesRef.current
     );
@@ -657,28 +628,25 @@ function AigcEditorContent({
             authoritativeNodeNames
           ),
         revision: server.revision,
-        snapshot: editorDraftFromEntity(server)
-      })
-      .then((result) => {
-        if (!result.applied) return;
-        applyServerRevision(
-          {
-            definition: serializeAigcEditorDefinition(server.definition),
-            description: server.description,
-            name: server.name,
-            revision: result.revision
-          },
-          {
-            draft: structuredClone(
-              result.snapshot
-            ) as AigcEditorSnapshot,
-            dirty: result.dirty,
-            authoritativeNodeNames
-          }
-        );
-        authoritativeNodeNames.forEach((_, nodeId) =>
-          authoritativeNodeNamesRef.current.delete(nodeId)
-        );
+        snapshot: editorDraftFromEntity(server),
+        onRebase: (result) => {
+          applyServerRevision(
+            {
+              definition: serializeAigcEditorDefinition(server.definition),
+              description: server.description,
+              name: server.name,
+              revision: result.revision
+            },
+            {
+              draft: structuredClone(result.snapshot) as AigcEditorSnapshot,
+              dirty: result.dirty,
+              authoritativeNodeNames
+            }
+          );
+          authoritativeNodeNames.forEach((_, nodeId) =>
+            authoritativeNodeNamesRef.current.delete(nodeId)
+          );
+        }
       })
       .catch((error: unknown) => {
         setFeedback(
@@ -775,22 +743,38 @@ function AigcEditorContent({
     : false;
 
   const openInspector = useCallback((tab: InspectorTab) => {
+    const node = editorStore.getState().definition.nodes.find(
+      (item) => item.id === editorStore.getState().selectedNodeId
+    );
+    if (tab === "config" && node && AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.category === "model") {
+      setFloatingModelId(node.id);
+      setOpenPanel(null);
+      return;
+    }
     setInspectorTab(tab);
     setOpenPanel("inspector");
-  }, [setInspectorTab, setOpenPanel]);
+  }, [editorStore]);
 
   const selectNodeAndInspect = useCallback(
     (nodeId: string) => {
       selectNode(nodeId);
-      openInspector("config");
+      const node = editorStore.getState().definition.nodes.find((item) => item.id === nodeId);
+      if (node && AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.category === "model") {
+        setFloatingModelId(nodeId);
+        setOpenPanel(null);
+      } else {
+        setFloatingModelId(null);
+        openInspector("config");
+      }
     },
-    [openInspector, selectNode]
+    [editorStore, openInspector, selectNode]
   );
 
   const dismissInspectorFromPane = useCallback(() => {
     selectNode(null);
     setContextMenu(null);
     setOpenPanel(null);
+    setFloatingModelId(null);
   }, [selectNode, setOpenPanel]);
 
   const contextPosition = useCallback(
@@ -902,13 +886,13 @@ function AigcEditorContent({
       }
       for (const change of changes) {
         if (change.type === "remove") removeNode(change.id);
-        if (change.type === "select" && change.selected) {
-          selectNodeAndInspect(change.id);
-        }
+      }
+      for (const change of changes) {
+        if (change.type === "select" && change.selected) selectNode(change.id);
       }
       setNodes((current) => applyNodeChanges(changes, current));
     },
-    [canWrite, removeNode, selectNodeAndInspect]
+    [canWrite, removeNode, selectNode]
   );
   const onEdgesChange = useCallback(
     (changes: EdgeChange[]) => {
@@ -1165,6 +1149,10 @@ function AigcEditorContent({
   }
 
   function toggleDetails() {
+    if (selectedNode && AIGC_NODE_REGISTRY_BY_TYPE.get(selectedNode.type)?.category === "model") {
+      openInspector("config");
+      return;
+    }
     if (openPanel === "inspector" && inspectorTab === "config") {
       setOpenPanel(null);
       return;
@@ -1358,6 +1346,7 @@ function AigcEditorContent({
         <section
           className="relative min-w-0 flex-1"
           ref={canvasContainerRef}
+          onPointerDownCapture={() => { draggedNodeRef.current = null; }}
         >
           {canWrite && isDesktop && (!hydrated || !desktopNodePaletteVisible) ? (
             <div className="absolute left-3 top-3 z-30 border border-[#30353d] bg-[#181b20] p-1 shadow-lg shadow-black/30">
@@ -1434,11 +1423,10 @@ function AigcEditorContent({
                   edges={edges}
                   nodeTypes={AIGC_NODE_TYPES}
                   nodes={nodes}
-                  onNodeDragStop={(_, node) =>
-                    canWrite
-                      ? moveNode(node.id, { x: node.position.x, y: node.position.y })
-                      : undefined
-                  }
+                  onNodeDragStop={(_, node) => {
+                    draggedNodeRef.current = node.id;
+                    if (canWrite) moveNode(node.id, { x: node.position.x, y: node.position.y });
+                  }}
                   onNodesChange={onNodesChange}
                   reactFlowProps={{
                     ...(isDesktop
@@ -1460,7 +1448,10 @@ function AigcEditorContent({
                     onMoveEnd: (_, viewport: Viewport) => {
                       if (canWrite) setViewport(viewport);
                     },
-                    onNodeClick: (_, node) => selectNodeAndInspect(node.id),
+                    onNodeClick: (event, node) => {
+                      if (draggedNodeRef.current === node.id || isModelConfigInteractiveTarget(event?.target ?? null)) return;
+                      selectNodeAndInspect(node.id);
+                    },
                     onNodeContextMenu: canWrite ? openNodeMenu : undefined,
                     onInit: (instance) => {
                       reactFlowRef.current = instance;
@@ -1474,6 +1465,63 @@ function AigcEditorContent({
               />
             </AigcRunProvider>
           </AigcRunActionsProvider>
+          {floatingModelId && definition.nodes.some((node) =>
+            node.id === floatingModelId && AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.category === "model"
+          ) ? definition.nodes.filter((node) => node.id === floatingModelId).map((node) => {
+            const detail = runProjection.displayRunForNode(node.id) ?? undefined;
+            const active = runProjection.isNodeActive(node.id);
+            const pending = runListUnavailable || submissionPendingForNode(node.id);
+            return <AigcModelConfigFloating
+              key={node.id}
+              canvas={canvasContainerRef}
+              nodeId={node.id}
+              modelType={node.type}
+              title={deriveAigcNodeDisplayNames(definition.nodes).get(node.id)?.displayName ?? aigcNodeBaseDisplayName(node)}
+              onClose={closeModelConfig}
+              footer={<div className="space-y-2">
+                {node.type === "image_to_image" ? <fieldset className="min-w-0" disabled={!canWrite}>
+                  <SeedreamImageConfig displayName="" node={node} section="settings"
+                    action={canWrite && mode === "pipeline" && allowExecution ?
+                  <Button className="min-h-9 w-full px-4 [@container(min-width:560px)]:min-w-[86px]" disabled={active || pending}
+                    data-testid="aigc-model-config-execute" data-execution-state={active ? "running" : pending ? "pending" : "idle"}
+                    onClick={() => void execute(node.id)} size="sm">
+                    {active || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                    {active ? "运行中" : pending ? "提交中" : node.config.operation === "layer_decomposition" ? "拆分" : "生成"}
+                  </Button> : null} />
+                </fieldset> : null}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("result"); }} type="button">查看结果</button>
+                  <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("run"); }} type="button">查看运行</button>
+                <p className="text-[11px] text-muted-foreground" role="status">
+                  {active ? "运行中 · 修改仅用于下一次提交" : pending ? "正在准备运行…" :
+                    ["invalid", "failed", "conflict"].includes(autosaveState.status) ? "配置尚未保存，请检查提示" :
+                    autosaveState.dirty ? "配置正在自动保存" : "配置已保存"}
+                </p>
+                </div>
+                {autosaveState.message && ["failed", "conflict"].includes(autosaveState.status) ?
+                  <p className="text-xs text-destructive" role="alert">{autosaveState.message}</p> : null}
+                {!canWrite ? <p className="text-xs text-muted-foreground">只读模式</p> :
+                  mode === "template" ? <p className="text-xs text-muted-foreground">模板不可执行，请先创建画布实例。</p> :
+                  allowExecution && node.type !== "image_to_image" ? <Button className="w-full" disabled={active || pending}
+                    data-testid="aigc-model-config-execute" data-execution-state={active ? "running" : pending ? "pending" : "idle"}
+                    onClick={() => void execute(node.id)} size="sm">
+                    {active || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                    {active ? "运行中" : pending ? "提交中" : "生成"}
+                  </Button> : null}
+              </div>}
+            >
+              {node.type === "image_to_image" ? <div className="space-y-3">
+                <fieldset disabled={!canWrite}><SeedreamImageConfig displayName="" node={node} section="mode" /></fieldset>
+                <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
+              </div> : <div className="space-y-4">
+                <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} />
+                <fieldset disabled={!canWrite} className="space-y-3 disabled:opacity-80">
+                  <p className="text-[11px] font-semibold text-muted-foreground">参数</p>
+                  <NodeConfig mode={mode} node={node} runDetail={detail} />
+                </fieldset>
+              </div>}
+            </AigcModelConfigFloating>;
+          }) : null}
           {canWrite && contextMenu?.kind === "picker" ? (
             <AigcCanvasNodePicker
               onAdd={(type) => {
@@ -1526,7 +1574,7 @@ function AigcEditorContent({
                 void retryFailedNode(runId, nodeId)
               }
               onSelectRun={setSelectedRunId}
-              onTabChange={setInspectorTab}
+              onTabChange={openInspector}
               nodeActive={selectedNodeIsActive}
               nodePending={selectedNodePending}
               nodeRunDetail={selectedNodeRunDetail}
@@ -1553,7 +1601,7 @@ function AigcEditorContent({
               void retryFailedNode(runId, nodeId)
             }
             onSelectRun={setSelectedRunId}
-            onTabChange={setInspectorTab}
+            onTabChange={openInspector}
             nodeActive={selectedNodeIsActive}
             nodePending={selectedNodePending}
             nodeRunDetail={selectedNodeRunDetail}
@@ -1829,7 +1877,7 @@ function Inspector({
               />
             </div>
             <div className="border-t border-border pt-4">
-              {node ? (
+              {node && AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.category !== "model" ? (
                 <div className="space-y-4">
                   <NodeCustomNameField
                     key={`${node.id}:${node.custom_name ?? ""}`}
@@ -1849,6 +1897,7 @@ function Inspector({
             allowExecution &&
             mode === "pipeline" &&
             node &&
+            AIGC_NODE_REGISTRY_BY_TYPE.get(node.type)?.category !== "model" &&
             isAigcExecutionNodeType(node.type) ? (
               <Button
                 className="w-full"
@@ -1978,7 +2027,9 @@ export function NodeConfig({
     );
     return (
       <ConfigGroup title={displayName}>
-        <LlmImageInputStatus input={imageInput} />
+        {imageInput.state === "disconnected" && node.config.local_asset_ids?.image?.length ? (
+          <p className="text-xs text-muted-foreground">使用本地参考图片 · {node.config.local_asset_ids.image.length} 张</p>
+        ) : <LlmImageInputStatus input={imageInput} />}
         <Label htmlFor="node-model">模型</Label>
         <select
           className="mt-1.5 h-10 w-full rounded-md border border-input bg-card px-2 text-xs"
@@ -2004,6 +2055,10 @@ export function NodeConfig({
           }
           value={node.config.system_prompt}
         />
+        <Label className="mt-3 block" htmlFor={`node-temperature-${node.id}`}>温度</Label>
+        <Input id={`node-temperature-${node.id}`} className="mt-1.5" type="number" min={0} max={2} step={0.1}
+          value={node.config.temperature}
+          onChange={(event) => update(node.id, { ...node.config, temperature: Number(event.target.value) })} />
       </ConfigGroup>
     );
   }
@@ -2015,6 +2070,11 @@ export function NodeConfig({
   }
   if (node.type === "video_face_blur") {
     return <VideoFaceBlurNodeConfig displayName={displayName} node={node} />;
+  }
+  if (node.type === "video_subtitle_extraction") {
+    return <ConfigGroup title={displayName}>
+      <p className="text-xs leading-5 text-muted-foreground">识别输入视频中的字幕，保留时间码并输出原始 SRT 字幕文件。</p>
+    </ConfigGroup>;
   }
   if (node.type === "json_parser") {
     return (
@@ -2158,232 +2218,116 @@ function JsonParserNodeConfig({
   );
 }
 
-const SEEDREAM_IMAGE_OPERATION_OPTIONS: {
-  label: string;
-  value: AigcImageOperation;
-}[] = [
-  { label: "文生图", value: "text_to_image" },
-  { label: "图生图", value: "image_to_image" },
-  { label: "图片编辑", value: "image_edit" },
-  { label: "图层拆分", value: "layer_decomposition" }
-];
-
 export function SeedreamImageConfig({
-  displayName,
-  node
+  node,
+  action,
+  section = "all"
 }: {
   displayName: string;
   node: Extract<AigcV2Node, { type: "image_to_image" }>;
+  action?: ReactNode;
+  section?: "all" | "mode" | "settings";
 }) {
   const update = useAigcEditorStore((state) => state.updateNodeConfig);
   const definition = useAigcEditorStore((state) => state.definition);
   const operation = node.config.operation ?? "image_to_image";
-  const generationMode = node.config.generation_mode ?? "basic";
-  const isGeneration = operation === "text_to_image" || operation === "image_to_image";
-  const rgbaSupported = seedreamModelSupportsGenerationMode(
-    node.config.model, operation, "rgba"
-  );
-  const [switchMessage, setSwitchMessage] = useState<string | null>(null);
-  function changeConfig(config: ImageToImageConfig) {
-    const next = normalizeSeedreamImageConfig(config, operation);
-    const messages: string[] = [];
-    if (generationMode === "rgba" && next.generation_mode !== "rgba") {
-      messages.push("生图模式已恢复基础生图。");
-    }
-    if (next.model !== config.model) {
-      messages.push("当前模型不支持该操作，已切换为 Seedream 5.0 Pro。");
-    }
-    if (next.size !== config.size) {
-      messages.push(`尺寸已适配为 ${next.size}。`);
-    }
-    setSwitchMessage(messages.length
-      ? `${messages.join("")}提示词和连线已保留，未触发生成。`
-      : null);
-    update(node.id, next);
-  }
-  const selectedModel = SEEDREAM_MODELS.find(
-    (model) => model.id === node.config.model
-  );
+  const layers = operation === "layer_decomposition";
+  const legacyEdit = operation === "image_edit";
+  const config = node.config;
+  const referenceCount = seedreamReferenceCount(node, definition.edges);
+  const previousEditInput = Boolean(config.local_asset_ids?.edit_image?.length ||
+    definition.edges.some((edge) => (edge.targetNodeId === node.id &&
+      ["edit_image", "edit_layer"].includes(edge.targetHandle)) ||
+      (edge.sourceNodeId === node.id && edge.sourceHandle === "edited_layer")));
+  const generationMode = config.generation_mode ?? "basic";
   const validationAssets = useQuery({
+    enabled: layers && section !== "settings",
     queryKey: ["aigc", "media-validation-assets"],
     queryFn: loadAigcMediaAssets
   });
-  const definitionIssue = validateSeedreamImageDefinition(definition).find(
-    (candidate) => candidate.nodeId === node.id
-  );
-  const assetIssue = validateLayerDecompositionAssets(
-    definition,
-    node.id,
-    validationAssets.data ?? []
-  )[0];
-  const issue = definitionIssue ?? assetIssue;
+  const issue = section === "settings" ? undefined :
+    validateSeedreamImageDefinition(definition).find((candidate) => candidate.nodeId === node.id) ??
+    validateLayerDecompositionAssets(definition, node.id, validationAssets.data ?? [])[0];
+  function changeConfig(patch: Partial<ImageToImageConfig>, announce = false) {
+    const requested = enableSeedreamAutoRoute({ ...config, ...patch });
+    const next = normalizeSeedreamImageConfig(requested, operation);
+    if (announce) {
+      setNotice(next.model !== requested.model ? "已切换为 Seedream 5.0 Pro。" :
+        next.generation_mode !== requested.generation_mode ? "已恢复基础生图。" : null);
+    }
+    update(node.id, next);
+  }
+  const [notice, setNotice] = useState<string | null>(null);
+  const options = seedreamModelOptions(layers || legacyEdit ? operation : "image_to_image");
+  const modelField = <AigcImageSelectField label="模型" options={options} value={config.model}
+    className={!layers ? "col-span-full [@container(min-width:560px)]:col-span-1" : undefined}
+    onChange={(value) => changeConfig({ model: value as SeedreamModel }, true)} />;
+  const formatField = <AigcImageFormatField locked={generationMode === "rgba"} format={config.format}
+    onChange={(format) => changeConfig({ format })} />;
+  const settingsGrid = "grid min-w-0 grid-cols-2 items-end gap-2 [@container(min-width:560px)]:grid-cols-[1.35fr_1fr_1fr]";
+  const sizeRow = "grid min-w-0 items-start gap-2 [@container(min-width:560px)]:grid-cols-[minmax(0,1fr)_auto]";
 
   return (
-    <ConfigGroup title={displayName}>
-      <div className="space-y-3">
-        <div>
-          <Label>操作模式</Label>
-          <div
-            aria-label="操作模式"
-            className="mt-1.5 grid grid-cols-2 rounded-md border border-input bg-muted/40 p-0.5 sm:grid-cols-4"
-            role="group"
-          >
-            {SEEDREAM_IMAGE_OPERATION_OPTIONS.map((option) => (
-              <button
-                aria-pressed={operation === option.value}
-                className={cn(
-                  "h-8 rounded px-1 text-[11px] font-semibold transition-colors",
-                  operation === option.value
-                    ? "bg-card text-primary shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-                key={option.value}
-                onClick={() => changeConfig({
-                  ...node.config, operation: option.value
-                })}
-                type="button"
-              >
-                {option.label}
-              </button>
-            ))}
+    <>
+      {section !== "settings" ? <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="group" aria-label="操作模式" className="inline-flex gap-1 rounded-lg bg-black/25 p-0.5">
+            {(["生成图片", "图层拆分"] as const).map((label, index) => {
+              const selected = layers === Boolean(index);
+              return <button key={label} type="button" aria-pressed={selected}
+                className={cn("rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  selected ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground")}
+                onClick={() => {
+                  if (index && !layers) changeConfig({
+                    operation: "layer_decomposition", auto_route: false, model: SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL
+                  }, true);
+                  else if (!index && !legacyEdit) changeConfig(
+                    layers && previousEditInput ? { operation: "image_edit", auto_route: false } : { operation: "image_to_image" }, true
+                  );
+                }}>
+                {label}
+              </button>;
+            })}
           </div>
+          <span className="text-[11px] text-muted-foreground" data-testid="aigc-image-route">
+            {layers ? "单张图片 · 输出图层" : legacyEdit ? "使用已有编辑输入" :
+              referenceCount > 0 ? "自动 · 图生图" :
+                !config.auto_route && operation === "image_to_image" ? "待添加参考图" : "自动 · 文生图"}
+          </span>
         </div>
-        <SelectField
-          label="模型"
-          onChange={(value) =>
-            changeConfig({
-              ...node.config,
-              model: value as SeedreamModel
-            })
-          }
-          options={seedreamModelOptions(operation)}
-          value={node.config.model}
-        />
-        {isGeneration ? (
-          <div>
-            <Label>生图模式</Label>
-            <div aria-label="生图模式" className="mt-1.5 grid grid-cols-2 gap-1" role="group">
-              {(["basic", "rgba"] as const).map((mode) => (
-                <button
-                  aria-pressed={generationMode === mode}
-                  className={cn(
-                    "rounded-md border border-input px-2 py-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                    generationMode === mode ? "bg-muted text-primary" : "text-muted-foreground"
-                  )}
-                  disabled={mode === "rgba" && !rgbaSupported}
-                  key={mode}
-                  onClick={() => changeConfig({ ...node.config, generation_mode: mode })}
-                  type="button"
-                >
-                  {mode === "rgba" ? "RGBA 生图" : "基础生图"}
-                </button>
-              ))}
-            </div>
-            {!rgbaSupported ? (
-              <p className="mt-1 text-[10px] text-muted-foreground">RGBA 生图需要 Seedream 5.5</p>
-            ) : null}
+        {notice ? <p role="status" className="text-[11px] text-muted-foreground">{notice}</p> : null}
+        {issue && issue.code !== "required_input_missing" ? <p role="alert" className="text-xs text-destructive">{issue.message}</p> : null}
+      </div> : null}
+      {section !== "mode" ? <div className="min-w-0 space-y-2 [container-type:inline-size]" data-testid="aigc-image-settings">
+        {layers ? <div className="grid min-w-0 grid-cols-2 items-end gap-2 [@container(min-width:560px)]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+          {modelField}
+          <AigcImageSelectField label="拆分分辨率"
+            options={[{ label: "自动", value: "auto" }, "1K", "1.5K", "2K"]} value={config.size}
+            onChange={(size) => changeConfig({ size: size as ImageToImageConfig["size"] })} />
+          {action ? <div className="col-span-full [@container(min-width:560px)]:col-span-1">{action}</div> : null}
+        </div> : <>
+          <div className={settingsGrid}>
+            {modelField}
+            {!legacyEdit ? <AigcImageSelectField label="生图类型" value={generationMode} options={[
+              { label: "基础生图", value: "basic" },
+              { label: "RGBA 生图", value: "rgba", disabled: !seedreamModelSupportsGenerationMode(config.model, "image_to_image", "rgba") }
+            ]} onChange={(value) => changeConfig({ generation_mode: value as ImageToImageConfig["generation_mode"] }, true)} /> : null}
+            {formatField}
           </div>
-        ) : null}
-        {switchMessage ? (
-          <p className="text-xs leading-5 text-muted-foreground" role="status">{switchMessage}</p>
-        ) : null}
-        <div className="rounded-md border border-border bg-muted/25 px-2.5 py-2 text-[10px] leading-4 text-muted-foreground">
-          <p className="font-medium text-foreground">
-            {selectedModel?.label ?? node.config.model}
-          </p>
-          <p>
-            {operation === "text_to_image"
-              ? "连接必填提示词，不消费图片输入，输出新图片。"
-              : operation === "image_to_image"
-              ? "连接 1-10 张参考图和必填提示词，输出新图片。"
-              : operation === "image_edit"
-                ? "连接一张编辑图片或一个编辑图层，并连接必填提示词。"
-                : "连接一张 PNG/JPEG；提示词可选，留空时自动识别主要元素。"}
-          </p>
-        </div>
-        {operation === "layer_decomposition" ? (
-          <>
-            <SelectField
-              label="拆分尺寸"
-              onChange={(value) =>
-                update(node.id, {
-                  ...node.config,
-                  size: value as typeof node.config.size
-                })
-              }
-              options={[
-                { label: "自动", value: "auto" },
-                "1K",
-                "1.5K",
-                "2K"
-              ]}
-              value={node.config.size}
-            />
-            <p className="text-[10px] leading-4 text-muted-foreground">
-              输入比例 1:16-16:1，总像素 262,144-36,000,000，文件小于 30 MB。
-            </p>
-          </>
-        ) : isGeneration ? (
-          <AigcImageDimensionsField
-            config={node.config as ImageModelConfig}
-            formatLocked={generationMode === "rgba"}
-            nodeId={node.id}
-            onChange={(config) =>
-              update(node.id, { ...node.config, ...config })
-            }
-          />
-        ) : (
-          <>
-            <div className="grid grid-cols-2 gap-2">
-              <SelectField
-                label="画幅"
-                onChange={(value) =>
-                  update(node.id, {
-                    ...node.config,
-                    aspect_ratio: value as typeof node.config.aspect_ratio
-                  })
-                }
-                options={["1:1", "16:9", "9:16", "4:3", "3:4"]}
-                value={node.config.aspect_ratio}
-              />
-              <SelectField
-                label="尺寸"
-                onChange={(value) =>
-                  update(node.id, {
-                    ...node.config,
-                    size: value as typeof node.config.size
-                  })
-                }
-                options={["1K", "1.5K", "2K"]}
-                value={node.config.size}
-              />
-            </div>
-            <SelectField
-              label="输出格式"
-              onChange={(value) =>
-                update(node.id, {
-                  ...node.config,
-                  format: value as typeof node.config.format
-                })
-              }
-              options={[
-                { label: "PNG", value: "png" },
-                { label: "JPEG", value: "jpeg" }
-              ]}
-              value={node.config.format}
-            />
-          </>
-        )}
-        {issue ? (
-          <p
-            className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs leading-5 text-destructive"
-            role="alert"
-          >
-            {issue.message}
-          </p>
-        ) : null}
-      </div>
-    </ConfigGroup>
+          <div className={sizeRow}>
+            {legacyEdit ? <div className="grid grid-cols-2 gap-2">
+              <AigcImageSelectField label="画幅比例" options={SEEDREAM_IMAGE_ASPECT_RATIOS} value={config.aspect_ratio}
+                onChange={(aspect_ratio) => changeConfig({ aspect_ratio: aspect_ratio as ImageToImageConfig["aspect_ratio"] })} />
+              <AigcImageSelectField label="分辨率" options={SEEDREAM_IMAGE_PRESET_SIZES} value={config.size}
+                onChange={(size) => changeConfig({ size: size as ImageToImageConfig["size"] })} />
+            </div> : <AigcImageDimensionsField config={config as ImageModelConfig} layout="toolbar" nodeId={node.id}
+              onChange={(next) => changeConfig(next)} />}
+            {action ? <div className="[@container(min-width:560px)]:mt-5">{action}</div> : null}
+          </div>
+        </>}
+      </div> : null}
+      {section === "settings" && notice ? <p role="status" className="mt-1 text-[11px] text-muted-foreground">{notice}</p> : null}
+    </>
   );
 }
 
@@ -2912,7 +2856,7 @@ function VideoFaceBlurNodeConfig({
 
 type ModalityNode = Extract<
   AigcV2Node,
-  { type: "audio" | "image" | "text" | "video" }
+  { type: "audio" | "image" | "text" | "video" | "subtitle" }
 >;
 
 function ModalityNodeConfig({
@@ -3018,6 +2962,13 @@ function ModalityNodeConfig({
           />
         ) : node.type === "text" ? (
           <AigcPromptEditor node={node} runDetail={runDetail} />
+        ) : node.type === "subtitle" ? (
+          node.config.asset_id ? <AigcSubtitlePreview
+            asset={{ asset_id: node.config.asset_id, available: true,
+              download_url: getAssetContentUrlById(node.config.asset_id),
+              mime_type: "application/x-subrip", ordinal: 0 }}
+            title={resolvedDisplayName}
+          /> : <ModalityStatus copy="尚无字幕资产，通过字幕识别节点连接输入。" />
         ) : (
           <MediaInputConfig
             displayName={displayName}
@@ -3075,6 +3026,10 @@ function ModalityProjectionPreview({
   if (!projection.asset?.available || !projection.downloadUrl) {
     return <ModalityStatus copy="上游结果不可用，播放和下载已禁用" />;
   }
+  if (node.type === "subtitle") {
+    return <AigcSubtitlePreview asset={projection.asset} title={displayName} />;
+  }
+  if (node.type === "text") return <ModalityStatus copy="上游文本结果不可用" />;
   return (
     <ModalityAsset
       asset={projection.asset}
@@ -3220,9 +3175,6 @@ function MediaInputConfig({
     }
     setIsUploading(true);
     setUploadError(null);
-    // #region debug-point E,G,H:upload-start
-    void fetch("http://127.0.0.1:7777/event", { method: "POST", body: JSON.stringify({ sessionId: "new-db-stale-pipeline", runId: "post-fix-upload", hypothesisId: "E,G,H", location: "aigc-editor.tsx:uploadMedia:start", msg: "[DEBUG] Browser starting AIGC media upload", data: { kind: options.kind, sizeBytes: file.size, mimeType: file.type, extension: file.name.includes(".") ? `.${file.name.split(".").pop()?.toLowerCase()}` : "" } }) }).catch(() => {});
-    // #endregion
     try {
       const asset = await apiClient.uploadAigcMedia(options.kind, file, {
         filename: file.name,
@@ -3241,9 +3193,6 @@ function MediaInputConfig({
         ]
       );
     } catch (error) {
-      // #region debug-point E,G,H:upload-error
-      void fetch("http://127.0.0.1:7777/event", { method: "POST", body: JSON.stringify({ sessionId: "new-db-stale-pipeline", runId: "post-fix-upload", hypothesisId: "E,G,H", location: "aigc-editor.tsx:uploadMedia:error", msg: "[DEBUG] Browser upload failed", data: { kind: options.kind, errorName: error instanceof Error ? error.name : typeof error, errorMessage: error instanceof Error ? error.message : null, isApiError: isApiError(error), status: isApiError(error) ? error.status : null, code: isApiError(error) ? error.code : null } }) }).catch(() => {});
-      // #endregion
       setUploadError(getUserFacingErrorMessage(error));
     } finally {
       setIsUploading(false);
@@ -3449,9 +3398,10 @@ function ResultPanel({
       : undefined;
   if (
     runDetail &&
-    immediateProjection?.asset &&
+    immediateProjection &&
     immediateNode &&
-    (immediateNode.type === "image" || immediateNode.type === "video") &&
+    (immediateNode.type === "image" || immediateNode.type === "video" ||
+      immediateNode.type === "text" || immediateNode.type === "subtitle") &&
     !runDetail.nodes.some((item) => item.node_id === immediateNode.id)
   ) {
     const displayName =
@@ -3473,14 +3423,18 @@ function ResultPanel({
             </Badge>
           </div>
           <div className="mt-3">
-            <ModalityAsset
+            {immediateNode.type === "text" ? (
+              <p className="whitespace-pre-wrap break-words text-xs">{immediateProjection.text ?? "当前运行暂无文本结果"}</p>
+            ) : immediateNode.type === "subtitle" && immediateProjection.asset ? (
+              <AigcSubtitlePreview asset={immediateProjection.asset} title={displayName} />
+            ) : (immediateNode.type === "image" || immediateNode.type === "video") && immediateProjection.asset ? <ModalityAsset
               asset={immediateProjection.asset}
               definition={definition}
               nodeId={immediateNode.id}
               runDetail={runDetail}
               title={displayName}
               type={immediateNode.type}
-            />
+            /> : <ModalityStatus copy="当前运行暂无可用结果" />}
           </div>
         </div>
       </div>
@@ -3775,11 +3729,12 @@ function ResultAsset({
     AIGC_NODE_REGISTRY_BY_TYPE.get(sourceNode?.type ?? "")?.label ||
     "字幕结果";
   if (
+    modalityProjection?.modality === "subtitle" ||
     asset.mime_type === "application/x-subrip" ||
     asset.mime_type === "text/srt"
   ) {
     return (
-      <SubtitleResultAsset
+      <AigcSubtitlePreview
         asset={asset}
         title={resultTitle}
       />
@@ -3882,104 +3837,6 @@ function ResultAsset({
       结果资产已不可用，资产可能已删除或无权访问
     </p>
   );
-}
-
-function SubtitleResultAsset({
-  asset,
-  title
-}: {
-  asset: AigcResultAsset;
-  title: string;
-}) {
-  const resultUrl = asset.available
-    ? getSafeAssetContentUrl(asset.download_url)
-    : null;
-  const subtitleQuery = useQuery({
-    enabled: Boolean(resultUrl),
-    queryKey: ["aigc", "subtitle-preview", asset.asset_id],
-    queryFn: async () => {
-      const response = await fetch(resultUrl as string);
-      if (!response.ok) throw new Error("字幕预览加载失败");
-      return response.text();
-    }
-  });
-  const preview = parseSrtPreview(subtitleQuery.data ?? "");
-  const download = getAigcSubtitleDownload(asset, title);
-  if (!resultUrl) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        字幕结果已不可用，预览和下载已禁用
-      </p>
-    );
-  }
-  return (
-    <div className="space-y-2">
-      <div className="max-h-52 space-y-2 overflow-y-auto border border-border bg-card p-2.5">
-        {subtitleQuery.isPending ? (
-          <p className="text-xs text-muted-foreground">正在加载字幕预览</p>
-        ) : subtitleQuery.isError ? (
-          <p className="text-xs text-destructive">字幕预览加载失败</p>
-        ) : preview.length === 0 ? (
-          <p className="text-xs text-muted-foreground">未识别到字幕</p>
-        ) : (
-          preview.map((segment) => (
-            <div className="grid grid-cols-[112px_1fr] gap-2 text-xs" key={segment.key}>
-              <span className="font-mono text-[10px] text-muted-foreground">
-                {segment.time}
-              </span>
-              <span className="whitespace-pre-wrap break-words text-foreground">
-                {segment.text}
-              </span>
-            </div>
-          ))
-        )}
-      </div>
-      <div className="grid grid-cols-2 gap-2 text-[10px] text-muted-foreground">
-        <span>片段 {resultAssetMetadataNumber(asset, "segment_count") ?? preview.length}</span>
-        <span>
-          时长{" "}
-          {formatVideoDuration(
-            resultAssetMetadataNumber(asset, "duration_seconds") ?? 0
-          )}
-        </span>
-      </div>
-      {download ? (
-        <Button asChild className="w-full" size="sm" variant="outline">
-          <a download={download.filename} href={download.url}>
-            <Download className="h-4 w-4" />
-            下载字幕
-          </a>
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-function parseSrtPreview(
-  content: string
-): Array<{ key: string; text: string; time: string }> {
-  return content
-    .replace(/\r\n?/g, "\n")
-    .trim()
-    .split(/\n{2,}/)
-    .map((block, index) => {
-      const lines = block.split("\n").map((line) => line.trim());
-      const timeIndex = lines.findIndex((line) => line.includes("-->"));
-      if (timeIndex < 0) return null;
-      const text = lines.slice(timeIndex + 1).filter(Boolean).join(" ");
-      if (!text) return null;
-      return {
-        key: `${index}:${lines[timeIndex]}`,
-        text,
-        time: lines[timeIndex]
-      };
-    })
-    .filter(
-      (
-        value
-      ): value is { key: string; text: string; time: string } =>
-        value !== null
-    );
 }
 
 function ModalityAsset({
@@ -4576,7 +4433,8 @@ function asModalityNode(node: AigcV2Node): ModalityNode | null {
   return node.type === "audio" ||
     node.type === "image" ||
     node.type === "text" ||
-    node.type === "video"
+    node.type === "video" ||
+    node.type === "subtitle"
     ? node
     : null;
 }

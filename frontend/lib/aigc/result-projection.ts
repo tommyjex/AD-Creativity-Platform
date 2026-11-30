@@ -1,6 +1,6 @@
 import { migrateAigcRunSnapshotV2 } from "@/lib/aigc/definition-migration";
 import {
-  AIGC_MODEL_OUTPUT_MATERIALIZATION,
+  AIGC_MODEL_PRIMARY_OUTPUTS,
   type AigcEditedLayer,
   type AigcLayer,
   type AigcLayerSet,
@@ -15,7 +15,7 @@ import {
   type AigcVideoFaceBlurMaskStrength
 } from "@/lib/aigc/types";
 
-type AigcModality = "audio" | "image" | "text" | "video";
+type AigcModality = "audio" | "image" | "text" | "video" | "subtitle";
 
 export interface AigcModalityRunResultProjection {
   asset: AigcResultAsset | undefined;
@@ -125,7 +125,8 @@ export function projectAigcModalityRunResult(
   if (
     !currentDefinition ||
     !currentNode ||
-    (currentNode.type !== "image" && currentNode.type !== "video") ||
+    !isModalityNode(currentNode) ||
+    currentNode.type === "audio" ||
     currentNode.config.generated_from_run_id !== runDetail.run.id ||
     typeof currentNode.config.generated_by_model_node_id !== "string" ||
     currentNode.config.generated_output_handle !== currentNode.type
@@ -138,8 +139,8 @@ export function projectAigcModalityRunResult(
   );
   const mapping =
     sourceNode &&
-    AIGC_MODEL_OUTPUT_MATERIALIZATION[
-      sourceNode.type as keyof typeof AIGC_MODEL_OUTPUT_MATERIALIZATION
+    AIGC_MODEL_PRIMARY_OUTPUTS[
+      sourceNode.type as keyof typeof AIGC_MODEL_PRIMARY_OUTPUTS
     ];
   if (
     !mapping ||
@@ -165,13 +166,22 @@ export function projectAigcModalityRunResult(
   ) {
     return null;
   }
+  if (currentNode.type === "text") {
+    if (sourceRunNode.result.kind !== "text" || !sourceRunNode.result.text?.trim()) return null;
+    return modalityProjection(currentNode, currentDefinition, sourceRunNode);
+  }
   const primaryAsset = sourceRunNode.result.assets.find(
     (asset) =>
       asset.ordinal === 0 &&
-      asset.mime_type
+      (mapping.outputHandle === "subtitle"
+        ? sourceRunNode.result.kind === "assets" &&
+          ["application/x-subrip", "application/srt", "text/srt"].includes(
+            asset.mime_type?.split(";", 1)[0].trim().toLowerCase() ?? ""
+          )
+        : asset.mime_type
         ?.trim()
         .toLowerCase()
-        .startsWith(`${mapping.outputHandle}/`)
+        .startsWith(`${mapping.outputHandle}/`))
   );
   if (!primaryAsset) return null;
   return modalityProjection(
@@ -188,8 +198,15 @@ function modalityProjection(
   runNode: AigcPipelineRunNode,
   projectedAsset?: AigcResultAsset
 ): AigcModalityRunResultProjection {
-  const asset = projectedAsset ?? runNode.result.assets[0];
-  const available = Boolean(asset?.available);
+  const succeeded = runNode.status === "succeeded" || runNode.status === "reused";
+  const resultAsset = projectedAsset ?? runNode.result.assets[0];
+  const asset = node.type === "subtitle" && !succeeded && resultAsset
+    ? { ...resultAsset, available: false, download_url: null }
+    : resultAsset;
+  const text = node.type === "text" && succeeded && runNode.result.kind === "text"
+    ? runNode.result.text
+    : null;
+  const available = node.type === "text" ? text !== null : Boolean(asset?.available);
   return {
     asset,
     available,
@@ -199,10 +216,7 @@ function modalityProjection(
       ? "upstream"
       : "local",
     status: runNode.status,
-    text:
-      node.type === "text" && runNode.result.kind === "text"
-        ? runNode.result.text
-        : null,
+    text,
     title: modalityResultTitle(node, definition.nodes)
   };
 }
@@ -219,6 +233,10 @@ export function projectAigcEffectiveText(
       candidate.id === nodeId && candidate.type === "text"
   );
   if (!node) return null;
+
+  if (node.config.generated_by_model_node_id) {
+    return projectAigcModalityRunResult(runDetail, nodeId, currentDefinition);
+  }
 
   const incoming = currentDefinition.edges.find(
     (edge) =>
@@ -514,7 +532,8 @@ function isModalityNode(
     node.type === "text" ||
     node.type === "image" ||
     node.type === "video" ||
-    node.type === "audio"
+    node.type === "audio" ||
+    node.type === "subtitle"
   );
 }
 
@@ -527,7 +546,8 @@ function modalityResultTitle(
     audio: "音频节点",
     image: "图片节点",
     text: "文本节点",
-    video: "视频节点"
+    video: "视频节点",
+    subtitle: "字幕节点"
   }[node.type];
   const peers = nodes.filter((candidate) => candidate.type === node.type);
   return peers.length <= 1

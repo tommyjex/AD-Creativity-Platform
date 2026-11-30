@@ -1,10 +1,11 @@
 import {
-  AIGC_MODEL_OUTPUT_MATERIALIZATION,
+  AIGC_MODEL_PRIMARY_OUTPUTS,
   type AigcBbox,
   type AigcBboxPromptReference,
   type AigcPipelineDefinitionV2
 } from "@/lib/aigc/types";
 import { normalizeAigcImageGenerationDraftConfig } from "@/lib/aigc/image-generation-contract";
+import { normalizeModelLocalInputs } from "@/lib/aigc/model-local-inputs";
 
 const LEGACY_MODALITY_TYPES = new Set([
   "text_input",
@@ -15,7 +16,7 @@ const LEGACY_MODALITY_TYPES = new Set([
   "video_output",
   "audio_input"
 ]);
-const V2_MODALITY_TYPES = new Set(["text", "image", "video", "audio"]);
+const V2_MODALITY_TYPES = new Set(["text", "image", "video", "audio", "subtitle"]);
 const COORDINATE_TAG_PATTERN = /<\/?\s*(?:point|bbox)\b/i;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/;
 
@@ -108,6 +109,8 @@ function normalizeTextConfig(
           "upstream_text_override",
           "generated_by_parser_node_id",
           "generated_item_index",
+          "generated_by_model_node_id",
+          "generated_output_handle",
           "generated_from_run_id"
         ]
       : ["text", "bbox_references", "upstream_text_override"]
@@ -134,11 +137,18 @@ function normalizeTextConfig(
       20000
     )
   };
-  const hasParser = config.generated_by_parser_node_id !== undefined;
-  const hasIndex = config.generated_item_index !== undefined;
-  const hasRun = config.generated_from_run_id !== undefined;
-  if (hasParser !== hasIndex || (hasRun && !hasParser)) {
+  const hasParser = config.generated_by_parser_node_id != null;
+  const hasIndex = config.generated_item_index != null;
+  const hasRun = config.generated_from_run_id != null;
+  const hasModel = config.generated_by_model_node_id != null;
+  if (hasParser && hasModel) {
+    throw new AigcDefinitionMigrationError("model and parser provenance are mutually exclusive");
+  }
+  if (hasParser !== hasIndex || (hasRun && !hasParser && !hasModel)) {
     throw new AigcDefinitionMigrationError("managed text fields are invalid");
+  }
+  if (hasModel || config.generated_output_handle != null) {
+    Object.assign(normalized, normalizeGeneratedModelOutput(config, "text"));
   }
   if (hasParser) {
     const parserId = nullableString(
@@ -287,7 +297,7 @@ function normalizeMediaConfig(
   value: unknown,
   title: string | null | undefined,
   allowStoredTitle = true,
-  generatedModality?: "video"
+  generatedModality?: "video" | "subtitle"
 ): Record<string, unknown> {
   const config = record(value, "node config");
   exactKeys(
@@ -321,7 +331,7 @@ function normalizeMediaConfig(
 
 function normalizeGeneratedModelOutput(
   config: Record<string, unknown>,
-  modality: "image" | "video"
+  modality: "text" | "image" | "video" | "subtitle"
 ): Record<string, unknown> {
   const keys = [
     "generated_by_model_node_id",
@@ -388,6 +398,16 @@ function normalizeNode(
   const config = node.config ?? {};
   const migrated = structuredClone(node);
   migrated.custom_name = normalizeCustomName(node.custom_name);
+  if (typeof type === "string") {
+    try {
+      const local = normalizeModelLocalInputs(record(config, "node config"), type);
+      migrated.config = { ...record(config, "node config"), ...local };
+    } catch (error) {
+      throw new AigcDefinitionMigrationError(
+        error instanceof Error ? error.message : "invalid local input"
+      );
+    }
+  }
 
   if (type === "text_to_image" || type === "image_to_image") {
     try {
@@ -403,12 +423,12 @@ function normalizeNode(
   if (version === 2) {
     if (type === "text") migrated.config = normalizeTextConfig(config, undefined);
     if (type === "image") migrated.config = normalizeImageConfig(config, undefined);
-    if (type === "video" || type === "audio") {
+    if (type === "video" || type === "audio" || type === "subtitle") {
       migrated.config = normalizeMediaConfig(
         config,
         undefined,
         true,
-        type === "video" ? "video" : undefined
+        type === "video" || type === "subtitle" ? type : undefined
       );
     }
     if (type === "json_parser") {
@@ -558,7 +578,7 @@ export function migrateAigcDefinitionV2(
     normalizedNodes.map((node) => [String(node.id), node])
   );
   const generatedKeys = normalizedNodes.flatMap((node) => {
-    if (node.type !== "image" && node.type !== "video") return [];
+    if (!["text", "image", "video", "subtitle"].includes(String(node.type))) return [];
     const config = record(node.config, "node config");
     if (
       typeof config.generated_by_model_node_id !== "string" ||
@@ -569,8 +589,8 @@ export function migrateAigcDefinitionV2(
     const source = nodesById.get(config.generated_by_model_node_id);
     const mapping =
       source &&
-      AIGC_MODEL_OUTPUT_MATERIALIZATION[
-        source.type as keyof typeof AIGC_MODEL_OUTPUT_MATERIALIZATION
+      AIGC_MODEL_PRIMARY_OUTPUTS[
+        source.type as keyof typeof AIGC_MODEL_PRIMARY_OUTPUTS
       ];
     if (
       !mapping ||

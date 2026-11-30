@@ -6,6 +6,7 @@ import {
 } from "@/lib/aigc/image-dimensions";
 import {
   SEEDREAM_PRO_MODEL,
+  SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL,
   isSeedreamGenerationMode,
   isSeedreamModel,
   isSeedreamOperation,
@@ -25,6 +26,7 @@ import type {
 } from "@/lib/aigc/types";
 import { layerDecompositionAssetError } from "@/lib/aigc/media-validation";
 import type { Asset } from "@/lib/api-types";
+import { effectiveValidationInput } from "@/lib/aigc/validation-inputs";
 
 type SeedreamImageNode = Extract<AigcNode, { type: "image_to_image" }>;
 type SeedreamEditTarget = "image" | "layer" | null;
@@ -58,7 +60,13 @@ export function seedreamImageOperation(
 
 export function seedreamImageTitle(node: SeedreamImageNode): string {
   // Operation label for validation; canvas titles belong to node-display-name.
-  return OPERATION_LABELS[seedreamImageOperation(node)];
+  return node.config.auto_route ? "生成图片" : OPERATION_LABELS[seedreamImageOperation(node)];
+}
+
+export function enableSeedreamAutoRoute(config: ImageToImageConfig): ImageToImageConfig {
+  return config.operation === "image_edit" || config.operation === "layer_decomposition"
+    ? config
+    : { ...config, operation: "image_to_image", auto_route: true };
 }
 
 export function normalizeSeedreamImageSizeForStorage(
@@ -75,6 +83,7 @@ export function normalizeSeedreamImageConfig(
   config: ImageToImageConfig,
   previousOperation?: AigcImageOperation
 ): ImageToImageConfig {
+  const { auto_route: autoRoute, ...baseConfig } = config;
   const operation = config.operation === undefined ? "image_to_image" : config.operation;
   const requestedMode = config.generation_mode === undefined
     ? "basic" : config.generation_mode;
@@ -84,7 +93,7 @@ export function normalizeSeedreamImageConfig(
   }
   const model = seedreamModelSupportsOperation(config.model, operation)
     ? config.model
-    : SEEDREAM_PRO_MODEL;
+    : operation === "layer_decomposition" ? SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL : SEEDREAM_PRO_MODEL;
   let size: AigcImageToImageSize = config.size;
 
   if (
@@ -109,7 +118,8 @@ export function normalizeSeedreamImageConfig(
     model, operation, requestedMode
   ) ? requestedMode : "basic";
   return {
-    ...config,
+    ...baseConfig,
+    ...(operation === "image_to_image" && autoRoute ? { auto_route: true } : {}),
     model,
     operation,
     size,
@@ -129,6 +139,12 @@ export function seedreamImageInputCount(
   ).length;
 }
 
+export function seedreamReferenceCount(node: SeedreamImageNode, edges: readonly AigcEdge[]): number {
+  if (seedreamImageOperation(node) === "text_to_image") return 0;
+  return seedreamImageInputCount(edges, node.id, "image") ||
+    (node.config.local_asset_ids?.image?.length ?? 0);
+}
+
 export function seedreamImageEditTarget(
   node: SeedreamImageNode,
   edges: readonly AigcEdge[]
@@ -138,6 +154,8 @@ export function seedreamImageEditTarget(
   const layerCount = seedreamImageInputCount(edges, node.id, "edit_layer");
   if (imageCount > 0 && layerCount === 0) return "image";
   if (layerCount > 0 && imageCount === 0) return "layer";
+  if (imageCount === 0 && layerCount === 0 &&
+      node.config.local_asset_ids?.edit_image?.length) return "image";
   return null;
 }
 
@@ -159,6 +177,8 @@ export function isSeedreamImageInputActive(
   const imageCount = seedreamImageInputCount(edges, node.id, "edit_image");
   const layerCount = seedreamImageInputCount(edges, node.id, "edit_layer");
   if (imageCount > 0 && layerCount > 0) return false;
+  // A retained local edit image must not prevent connecting an edit layer.
+  if (imageCount === 0 && layerCount === 0) return true;
   const target = seedreamImageEditTarget(node, edges);
   return (
     target === null ||
@@ -225,7 +245,7 @@ export function validateSeedreamImageDefinition(
     const sizeIssue = validateSeedreamImageNodeSize(node);
     if (sizeIssue) return [sizeIssue];
     return node.type === "image_to_image"
-      ? validateSeedreamImageNode(node, definition.edges)
+      ? validateSeedreamImageNode(node, definition)
       : [];
   });
 }
@@ -245,19 +265,9 @@ export function validateLayerDecompositionAssets(
     return [];
   }
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
-  const connectedAssets = definition.edges
-    .filter(
-      (edge) =>
-        edge.targetNodeId === nodeId &&
-        edge.targetHandle === "image" &&
-        edge.sourceHandle === "image"
-    )
-    .flatMap((edge) => {
-      const source = definition.nodes.find(
-        (candidate) => candidate.id === edge.sourceNodeId
-      );
-      if (source?.type !== "image" || !source.config.asset_id) return [];
-      const asset = assetById.get(source.config.asset_id);
+  const connectedAssets = effectiveValidationInput(definition, node, "image")
+    .assetIds.flatMap((id) => {
+      const asset = assetById.get(id);
       return asset ? [asset] : [];
     });
 
@@ -272,22 +282,28 @@ export function validateLayerDecompositionAssets(
 
 function validateSeedreamImageNode(
   node: SeedreamImageNode,
-  edges: readonly AigcEdge[]
+  definition: Parameters<typeof validateSeedreamImageDefinition>[0]
 ): AigcSeedreamValidationIssue[] {
+  const { edges } = definition;
   const registration = AIGC_NODE_REGISTRY_BY_TYPE.get("image_to_image");
   if (!registration) return [];
   const issue = (
     code: AigcSeedreamValidationIssue["code"],
     message: string
   ): AigcSeedreamValidationIssue => ({ code, message, nodeId: node.id });
-  const counts = Object.fromEntries(
+  const wiredCounts = Object.fromEntries(
     registration.inputs.map((port) => [
       port.id,
       seedreamImageInputCount(edges, node.id, port.id)
     ])
   );
+  const counts = Object.fromEntries(registration.inputs.map((port) => [
+    port.id,
+    isSeedreamImageInputActive(node, port.id, edges)
+      ? effectiveValidationInput(definition, node, port.id).count : 0
+  ]));
 
-  if (counts.edit_image > 0 && counts.edit_layer > 0) {
+  if (wiredCounts.edit_image > 0 && wiredCounts.edit_layer > 0) {
     return [
       issue(
         "edit_target_conflict",
@@ -298,7 +314,7 @@ function validateSeedreamImageNode(
 
   for (const port of registration.inputs) {
     if (
-      counts[port.id] > 0 &&
+      wiredCounts[port.id] > 0 &&
       !isSeedreamImageInputActive(node, port.id, edges)
     ) {
       return [
@@ -309,11 +325,12 @@ function validateSeedreamImageNode(
       ];
     }
     const limit = seedreamImageInputLimit(node, port);
-    if (counts[port.id] > limit) {
+    const count = Math.max(wiredCounts[port.id], counts[port.id]);
+    if (count > limit) {
       return [
         issue(
           "input_connection_limit_exceeded",
-          `${port.label}输入最多连接 ${limit} 个，当前为 ${counts[port.id]} 个`
+          `${port.label}输入最多连接 ${limit} 个，当前为 ${count} 个`
         )
       ];
     }
@@ -339,33 +356,33 @@ function validateSeedreamImageNode(
   const operation = seedreamImageOperation(node);
   if (operation === "text_to_image") {
     return counts.prompt === 0
-      ? [issue("required_input_missing", "文生图模式必须连接提示词")]
+      ? [issue("required_input_missing", "文生图模式必须填写或连接提示词")]
       : [];
   }
   if (operation === "image_to_image") {
-    if (counts.image === 0) {
-      return [issue("required_input_missing", "图生图模式必须连接至少一张图片")];
+    if (!node.config.auto_route && counts.image === 0) {
+      return [issue("required_input_missing", "图生图模式必须选择或连接至少一张图片")];
     }
     if (counts.prompt === 0) {
-      return [issue("required_input_missing", "图生图模式必须连接提示词")];
+      return [issue("required_input_missing", "请填写或连接提示词")];
     }
     return [];
   }
   if (operation === "layer_decomposition") {
     return counts.image === 0
-      ? [issue("required_input_missing", "图层拆分模式必须连接一张图片")]
+      ? [issue("required_input_missing", "图层拆分模式必须选择或连接一张图片")]
       : [];
   }
   if (counts.edit_image + counts.edit_layer === 0) {
     return [
       issue(
         "required_input_missing",
-        "图片编辑模式必须连接一张编辑图片或一个编辑图层"
+        "图片编辑模式必须选择编辑图片或连接编辑图片／图层"
       )
     ];
   }
   if (counts.prompt === 0) {
-    return [issue("required_input_missing", "图片编辑模式必须连接提示词")];
+    return [issue("required_input_missing", "图片编辑模式必须填写或连接提示词")];
   }
 
   return [];

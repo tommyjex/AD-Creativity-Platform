@@ -30,15 +30,19 @@ interface DimensionDraftOverride extends DimensionDraft {
 export function AigcImageDimensionsField({
   config,
   formatLocked = false,
+  layout = "stack",
   nodeId,
   onChange
 }: {
   config: ImageModelConfig;
   formatLocked?: boolean;
+  layout?: "stack" | "toolbar";
   nodeId: string;
   onChange: (config: ImageModelConfig) => void;
 }) {
   const presetMode = isSeedreamImagePresetSize(config.size);
+  const toolbar = layout === "toolbar";
+  const [lastPreset, setLastPreset] = useState<"1K" | "1.5K" | "2K">("2K");
   const [draftOverride, setDraftOverride] =
     useState<DimensionDraftOverride | null>(null);
   const draft =
@@ -49,6 +53,7 @@ export function AigcImageDimensionsField({
 
   function selectCustomMode() {
     if (!isSeedreamImagePresetSize(config.size)) return;
+    if (toolbar) setLastPreset(config.size);
     const dimensions =
       SEEDREAM_COMMON_IMAGE_DIMENSIONS[config.size][config.aspect_ratio];
     const next = {
@@ -61,7 +66,7 @@ export function AigcImageDimensionsField({
 
   function selectPresetMode() {
     if (isSeedreamImagePresetSize(config.size)) return;
-    onChange({ ...config, size: "2K" });
+    onChange({ ...config, size: lastPreset });
   }
 
   function updateDraft(key: keyof DimensionDraft, value: string) {
@@ -79,14 +84,16 @@ export function AigcImageDimensionsField({
   }
 
   return (
-    <div className="min-w-0 space-y-3">
-      <div>
-        <span className="text-xs font-medium text-muted-foreground">
+    <div className={cn("min-w-0", toolbar
+      ? "grid grid-cols-2 gap-2 [@container(min-width:560px)]:grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)]"
+      : "space-y-3")}>
+      <div className={toolbar ? "col-span-full [@container(min-width:560px)]:col-span-1" : undefined}>
+        <span className="block text-xs font-medium leading-4 text-muted-foreground">
           尺寸方式
         </span>
         <div
           aria-label="尺寸方式"
-          className="mt-1 grid min-w-0 grid-cols-2 rounded-md border border-input bg-muted/40 p-0.5"
+          className="mt-1 grid h-9 min-w-0 grid-cols-2 rounded-md border border-input bg-muted/40 p-0.5"
           role="group"
         >
           <DimensionModeButton
@@ -103,9 +110,9 @@ export function AigcImageDimensionsField({
       </div>
 
       {presetMode ? (
-        <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
-          <SelectField
-            label="画幅"
+        <div className={toolbar ? "contents" : "grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2"}>
+          <AigcImageSelectField
+            label={toolbar ? "画幅比例" : "画幅"}
             onChange={(value) =>
               onChange({
                 ...config,
@@ -115,8 +122,8 @@ export function AigcImageDimensionsField({
             options={SEEDREAM_IMAGE_ASPECT_RATIOS}
             value={config.aspect_ratio}
           />
-          <SelectField
-            label="分辨率档位"
+          <AigcImageSelectField
+            label={toolbar ? "分辨率" : "分辨率档位"}
             onChange={(value) =>
               onChange({
                 ...config,
@@ -129,7 +136,7 @@ export function AigcImageDimensionsField({
         </div>
       ) : (
         <div
-          className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2"
+          className={toolbar ? "contents" : "grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2"}
           data-testid="aigc-custom-dimensions-grid"
         >
           <DimensionInput
@@ -148,7 +155,7 @@ export function AigcImageDimensionsField({
           />
           {errors.combined ? (
             <p
-              className="min-w-0 text-[10px] leading-4 text-destructive sm:col-span-2"
+              className="col-span-full min-w-0 text-[10px] leading-4 text-destructive"
               role="alert"
             >
               {errors.combined}
@@ -157,20 +164,10 @@ export function AigcImageDimensionsField({
         </div>
       )}
 
-      <SelectField
-        disabled={formatLocked}
-        label="输出格式"
-        onChange={(value) =>
-          onChange({ ...config, format: value as AigcImageFormat })
-        }
-        options={formatLocked ? [
-          { label: "PNG（RGBA 模式固定）", value: "png" }
-        ] : [
-          { label: "PNG", value: "png" },
-          { label: "JPEG", value: "jpeg" }
-        ]}
-        value={formatLocked ? "png" : config.format}
-      />
+      {!toolbar ? <AigcImageFormatField
+        locked={formatLocked} format={config.format}
+        onChange={(format) => onChange({ ...config, format })}
+      /> : null}
     </div>
   );
 }
@@ -188,7 +185,7 @@ function DimensionModeButton({
     <button
       aria-pressed={active}
       className={cn(
-        "min-w-0 rounded px-2 py-2 text-[11px] font-semibold transition-colors",
+        "min-w-0 rounded px-2 text-[11px] font-semibold transition-colors",
         active
           ? "bg-card text-primary shadow-sm"
           : "text-muted-foreground hover:text-foreground"
@@ -196,7 +193,7 @@ function DimensionModeButton({
       onClick={onClick}
       type="button"
     >
-      {label}
+      <span className="block leading-4">{label}</span>
     </button>
   );
 }
@@ -220,7 +217,7 @@ function DimensionInput({
       className="min-w-0 text-xs font-medium text-muted-foreground"
       htmlFor={id}
     >
-      {label}
+      <span className="block leading-4">{label}</span>
       <Input
         aria-describedby={error ? errorId : undefined}
         aria-invalid={Boolean(error)}
@@ -245,7 +242,22 @@ function DimensionInput({
   );
 }
 
-function SelectField({
+export function AigcImageFormatField({ locked = false, format, onChange }: {
+  locked?: boolean;
+  format: AigcImageFormat;
+  onChange: (format: AigcImageFormat) => void;
+}) {
+  return <AigcImageSelectField disabled={locked} label="输出格式"
+    onChange={(value) => onChange(value as AigcImageFormat)}
+    options={locked ? [{ label: "PNG（RGBA 模式固定）", value: "png" }] : [
+      { label: "PNG", value: "png" }, { label: "JPEG", value: "jpeg" }
+    ]}
+    value={locked ? "png" : format}
+  />;
+}
+
+export function AigcImageSelectField({
+  className,
   disabled = false,
   label,
   onChange,
@@ -255,13 +267,15 @@ function SelectField({
   disabled?: boolean;
   label: string;
   onChange: (value: string) => void;
-  options: readonly (string | { label: string; value: string })[];
+  className?: string;
+  options: readonly (string | { label: string; value: string; disabled?: boolean })[];
   value: string;
 }) {
   return (
-    <label className="min-w-0 text-xs font-medium text-muted-foreground">
+    <label className={cn("block min-w-0 text-xs font-medium text-muted-foreground", className)}>
       {label}
       <select
+        aria-label={label}
         className="mt-1 h-9 min-w-0 w-full rounded-md border border-input bg-card px-2 text-xs text-foreground"
         disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.value)}
@@ -273,7 +287,7 @@ function SelectField({
               ? { label: option, value: option }
               : option;
           return (
-            <option key={item.value} value={item.value}>
+              <option key={item.value} value={item.value} disabled={item.disabled}>
               {item.label}
             </option>
           );

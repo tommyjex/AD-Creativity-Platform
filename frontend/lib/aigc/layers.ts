@@ -20,12 +20,11 @@ export function layerCanvasSourceIsCurrent(
   layerSet: AigcLayerSet
 ) {
   const source = config.source_layer_set;
-  return Boolean(
-    source &&
-      source.id === layerSet.id &&
+  return source === null
+    ? config.selected_layer_id === null && config.transform_patches.length === 0
+    : source.id === layerSet.id &&
       source.version === layerSet.version &&
-      source.digest === layerSet.digest
-  );
+      source.digest === layerSet.digest;
 }
 
 export function applyLayerCanvasConfig(

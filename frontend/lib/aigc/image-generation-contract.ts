@@ -1,5 +1,6 @@
 import {
   SEEDREAM_LEGACY_DEFAULT_MODEL,
+  SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL,
   isSeedreamGenerationMode,
   isSeedreamModel,
   isSeedreamOperation,
@@ -16,6 +17,8 @@ import type {
   AigcImageOperation,
   ImageToImageConfig
 } from "@/lib/aigc/types";
+import { normalizeModelLocalInputs } from "@/lib/aigc/model-local-inputs";
+import { normalizeImagePromptFields } from "@/lib/aigc/image-reference-mentions";
 
 export class AigcImageGenerationContractError extends Error {}
 
@@ -56,13 +59,15 @@ function normalizeImageGenerationConfig(
   }
   const config = value as Record<string, unknown>;
   const allowed = [
-    "model", "operation", "generation_mode", "aspect_ratio", "size", "format"
+    "model", "operation", "generation_mode", "aspect_ratio", "size", "format",
+    "local_prompt", "local_asset_ids", "auto_route", "local_image_slots", "local_prompt_parts"
   ];
   if (Object.keys(config).some((key) => !allowed.includes(key))) {
     throw new AigcImageGenerationContractError("node config has unknown fields");
   }
-  const model = config.model === undefined ? SEEDREAM_LEGACY_DEFAULT_MODEL : config.model;
   const operation = config.operation === undefined ? nodeType : config.operation;
+  const model = config.model === undefined ? operation === "layer_decomposition"
+    ? SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL : SEEDREAM_LEGACY_DEFAULT_MODEL : config.model;
   const mode = config.generation_mode === undefined ? "basic" : config.generation_mode;
   if (!isSeedreamModel(model)) {
     throw new AigcImageGenerationContractError("invalid image model");
@@ -70,6 +75,10 @@ function normalizeImageGenerationConfig(
   if (!isSeedreamOperation(operation) ||
       (nodeType === "text_to_image" && operation !== "text_to_image")) {
     throw new AigcImageGenerationContractError("invalid image operation");
+  }
+  if ((config.auto_route !== undefined && typeof config.auto_route !== "boolean") ||
+      (config.auto_route === true && operation !== "image_to_image")) {
+    throw new AigcImageGenerationContractError("invalid auto_route");
   }
   if (!isSeedreamGenerationMode(mode)) {
     throw new AigcImageGenerationContractError("invalid generation_mode");
@@ -104,6 +113,9 @@ function normalizeImageGenerationConfig(
     size = rawSize;
   }
   return {
+    ...normalizeModelLocalInputs(config, nodeType),
+    ...normalizeImagePromptFields(config),
+    ...(config.auto_route === true ? { auto_route: true } : {}),
     model,
     aspect_ratio: aspectRatio as ImageToImageConfig["aspect_ratio"],
     size,

@@ -10,7 +10,9 @@ import pytest
 from byteplussdkarkruntime import Ark
 from PIL import Image
 from pydantic import ValidationError
-from test_aigc_gateway import FakeAigcGeneration, create_persisted_task
+from test_aigc_gateway import (
+    FakeAigcGeneration, LayerResultDownloader, create_layer_source, create_persisted_task,
+)
 from test_image_generation import _settings
 
 from backend.app.core.logging import JsonStdoutFormatter, log_event
@@ -55,6 +57,43 @@ class BytesDownloader:
     async def fetch(self, url, *, expected_mime_type=None):
         self.calls.append(url)
         return DownloadedAsset(self.content, "image/png")
+
+
+def test_seedream55_decomposition_sdk_and_persistence(repository, test_asset_storage):
+    create_layer_source(repository, test_asset_storage)
+    test_asset_storage.downloader = LayerResultDownloader()
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": [
+            {"url": "https://provider.example/base.png", "z_index": 0},
+            {"url": "https://provider.example/layer.png", "z_index": 1,
+             "name": "Subject", "description": "Foreground",
+             "bounding_box": {"absolute": [32, 40, 160, 168],
+                              "normalized": [62, 78, 312, 328]}},
+        ]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        ark = Ark(api_key="offline-only", http_client=http_client, max_retries=0)
+        generation = ModelArkGenerationService(BytePlusModelArkAdapter(_settings(), client=ark))
+        gateway = AigcModelGateway(repository, generation, test_asset_storage)
+        task = create_persisted_task(repository, AigcTaskType.LAYER_DECOMPOSITION, {
+            "model": AIGC_SEEDREAM_55_MODEL, "operation": "layer_decomposition",
+            "source_asset_id": "source-image",
+        })
+        result = asyncio.run(gateway.execute(task)).result
+    assert len(requests) == 1
+    assert requests[0] == {
+        "model": AIGC_SEEDREAM_55_MODEL, "layer_decomposition": True,
+        "layer_decomposition_options": {"max_images": 17},
+        "image": test_asset_storage.signed_access_url(repository.get_asset("source-image")),
+        "size": "auto", "output_format": "png", "response_format": "url", "watermark": False,
+    }
+    snapshot = result.layer_set
+    assert snapshot and len(snapshot.layers) == 1
+    assert snapshot.layers[0].bbox_absolute == (32, 40, 160, 168)
+    assert repository.get_asset(snapshot.layers[0].asset_id).mime_type == "image/png"
 
 
 @pytest.mark.parametrize(

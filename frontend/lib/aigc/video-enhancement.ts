@@ -5,6 +5,7 @@ import type {
   AigcVideoEnhancementScene,
   AigcVideoEnhancementStyle,
   AigcVideoEnhancementToolVersion,
+  ModelLocalAssetConfig,
   VideoEnhancementConfig
 } from "@/lib/aigc/types";
 
@@ -75,7 +76,7 @@ export const AIGC_DEFAULT_VIDEO_ENHANCEMENT_CONFIG = {
   bit_depth: 8
 } as const satisfies VideoEnhancementConfig;
 
-export type VideoEnhancementConfigCandidate = {
+export type VideoEnhancementConfigCandidate = ModelLocalAssetConfig & {
   tool_version: AigcVideoEnhancementToolVersion;
   scene: AigcVideoEnhancementScene | null;
   enhance_style: AigcVideoEnhancementStyle;
@@ -201,6 +202,9 @@ export function normalizeVideoEnhancementConfig(
       ? (config.bit_depth as AigcVideoEnhancementBitDepth)
       : 8;
   const common = {
+    ...(config.local_asset_ids === undefined
+      ? {}
+      : { local_asset_ids: structuredClone(config.local_asset_ids) }),
     tool_version: toolVersion,
     scene:
       toolVersion === "standard" &&

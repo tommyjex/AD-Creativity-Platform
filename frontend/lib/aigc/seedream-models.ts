@@ -32,7 +32,7 @@ export const SEEDREAM_MODELS = [
   {
     id: SEEDREAM_55_MODEL,
     label: "Seedream 5.5",
-    operations: ["text_to_image", "image_to_image"],
+    operations: ["text_to_image", "image_to_image", "layer_decomposition"],
     generationModes: ["basic", "rgba"]
   }
 ] as const satisfies readonly {
@@ -45,6 +45,7 @@ export const SEEDREAM_MODELS = [
 export type SeedreamModel = (typeof SEEDREAM_MODELS)[number]["id"];
 
 export const SEEDREAM_NEW_NODE_DEFAULT_MODEL: SeedreamModel = SEEDREAM_55_MODEL;
+export const SEEDREAM_LAYER_DECOMPOSITION_DEFAULT_MODEL = SEEDREAM_55_MODEL;
 export const SEEDREAM_LEGACY_DEFAULT_MODEL: SeedreamModel = SEEDREAM_PRO_MODEL;
 // Preserve compatibility for callers using the historical default.
 export const SEEDREAM_DEFAULT_MODEL = SEEDREAM_LEGACY_DEFAULT_MODEL;

@@ -30,6 +30,7 @@ import {
   useAigcNodeSurfaceActivation
 } from "@/components/workspace/aigc/aigc-node-gesture";
 import { AigcVideoPlayer } from "@/components/workspace/aigc/aigc-video-player";
+import { AigcSubtitlePreview } from "@/components/workspace/aigc/aigc-subtitle-preview";
 import {
   Dialog,
   DialogContent,
@@ -536,6 +537,25 @@ function AigcFlowNodeComponent({
           projection={modalityProjection}
           text={(data.node.config as { text?: string }).text ?? ""}
         />
+      ) : data.node.type === "subtitle" ? (
+        modalityProjection?.asset ? (
+          <AigcSubtitlePreview asset={modalityProjection.asset} compact className="p-2" title={modalityTitle} />
+        ) : currentModalityMode === "local" && data.node.config.asset_id ? (
+          <AigcSubtitlePreview
+            asset={{
+              asset_id: data.node.config.asset_id,
+              available: true,
+              download_url: getAssetContentUrlById(data.node.config.asset_id),
+              mime_type: "application/x-subrip",
+              ordinal: 0
+            }}
+            compact
+            className="p-2"
+            title={modalityTitle}
+          />
+        ) : (
+          <p className="p-3 text-xs text-muted-foreground">{modalityStateText(modalityProjection, "subtitle")}</p>
+        )
       ) : modality === "video" && modalityProjection ? (
         <AigcVideoPlayer
           audioState={videoProjection?.audioState}
@@ -618,7 +638,7 @@ function AigcFlowNodeComponent({
           runNode={runNode}
         />
       ) : (
-        <div className="nodrag min-h-0 flex-1 overflow-hidden p-3">
+        <div className={cn("min-h-0 flex-1 overflow-hidden p-3", registration?.category !== "model" && "nodrag")}>
           {seedreamNode &&
           imageInputPort &&
           seedreamImageOperation(seedreamNode) === "image_to_image" ? (
@@ -1627,31 +1647,33 @@ function formatDuration(seconds: number): string {
 
 function modalityNodeType(
   node: AigcV2Node
-): "audio" | "image" | "text" | "video" | null {
+): "audio" | "image" | "text" | "video" | "subtitle" | null {
   const type = node.type as string;
   return type === "audio" ||
     type === "image" ||
     type === "text" ||
-    type === "video"
+    type === "video" ||
+    type === "subtitle"
     ? type
     : null;
 }
 
 function modalityHandle(
-  modality: "audio" | "image" | "text" | "video"
+  modality: "audio" | "image" | "text" | "video" | "subtitle"
 ): string {
   return modality;
 }
 
 function modalityStateText(
   projection: ReturnType<typeof projectAigcModalityRunResult>,
-  modality: "audio" | "image" | "text" | "video"
+  modality: "audio" | "image" | "text" | "video" | "subtitle"
 ): string {
   const label = {
     audio: "音频",
     image: "图片",
     text: "文本",
-    video: "视频"
+    video: "视频",
+    subtitle: "字幕"
   }[modality];
   if (!projection || ["idle", "ready", "queued", "running"].includes(projection.status)) {
     return `等待上游${label}结果`;
@@ -1709,6 +1731,7 @@ function assetName(value: unknown, fallback: string): string {
 }
 
 function nodeSummary(node: AigcV2Node): string {
+  if (node.type === "subtitle") return node.config.asset_id ?? "SRT";
   if (node.type === "text") {
     const config = node.config as {
       bbox_references?: readonly unknown[];

@@ -1,22 +1,39 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypeGuard
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from backend.app.schemas import (
-    AIGC_MODEL_OUTPUT_MATERIALIZATION,
+    AIGC_MODEL_PRIMARY_OUTPUTS,
     AigcEdge,
     AigcNodeType,
     AigcPipelineDefinitionV2,
+    AigcPipelineRun,
+    AigcPipelineRunNode,
+    AigcPipelineRunStatus,
     AigcPoint,
-    AigcResultAsset,
     AigcResultKind,
+    AigcRunNodeStatus,
     AigcTaskResult,
     ImageNode,
+    ImageToImageNode,
+    LayerCanvasNode,
+    SubtitleNode,
+    TextNode,
     VideoNode,
 )
+
+MANAGED_OUTPUT_NODES = (TextNode, ImageNode, VideoNode, SubtitleNode)
+
+
+def _is_layer_decomposition(node: object) -> TypeGuard[ImageToImageNode]:
+    return (
+        isinstance(node, ImageToImageNode)
+        and node.config.operation == "layer_decomposition"
+    )
 
 
 @dataclass(frozen=True)
@@ -39,19 +56,28 @@ def detach_removed_model_output_edges(
         )
         for edge in candidate.edges
     }
+    node_by_id = {node.id: node for node in candidate.nodes}
     detached_node_ids = {
         node.id
         for node in candidate.nodes
-        if isinstance(node, (ImageNode, VideoNode))
+        if isinstance(node, MANAGED_OUTPUT_NODES)
         and node.config.generated_by_model_node_id is not None
         and node.config.generated_output_handle is not None
         and (
-            node.config.generated_by_model_node_id,
-            node.config.generated_output_handle,
-            node.id,
-            node.config.generated_output_handle,
+            (
+                node.config.generated_by_model_node_id,
+                node.config.generated_output_handle,
+                node.id,
+                node.config.generated_output_handle,
+            ) not in edge_keys
+            or (
+                AIGC_MODEL_PRIMARY_OUTPUTS.get(
+                    node_by_id[node.config.generated_by_model_node_id].type
+                )
+                if node.config.generated_by_model_node_id in node_by_id
+                else None
+            ) != (node.type, node.config.generated_output_handle)
         )
-        not in edge_keys
     }
     if not detached_node_ids:
         return candidate
@@ -69,13 +95,54 @@ def detach_removed_model_output_edges(
                 },
                 deep=True,
             )
-            if isinstance(node, (ImageNode, VideoNode))
+            if isinstance(node, MANAGED_OUTPUT_NODES)
             and node.id in detached_node_ids
             else node
         )
         for node in candidate.nodes
     ]
     return candidate.model_copy(update={"nodes": nodes}, deep=True)
+
+
+def model_output_run_guard(
+    definition: AigcPipelineDefinitionV2,
+    *,
+    pipeline_id: str,
+    source_node_id: str,
+    run: AigcPipelineRun | None,
+    run_node: AigcPipelineRunNode | None,
+    result: AigcTaskResult,
+    latest_success_run_number: int,
+) -> str | None:
+    """Validate persisted success under the same lock as the definition write."""
+    if run is None or run.pipeline_id != pipeline_id:
+        return "run_unavailable"
+    if run.cancellation_requested or run.status == AigcPipelineRunStatus.CANCELED:
+        return "run_canceled"
+    if (
+        run_node is None
+        or not run_node.included_in_plan
+        or run_node.status not in {
+            AigcRunNodeStatus.SUCCEEDED, AigcRunNodeStatus.REUSED,
+        }
+        or run_node.result != result
+    ):
+        return "result_not_committed"
+    source = next((n for n in definition.nodes if n.id == source_node_id), None)
+    snapshot_source = next(
+        (n for n in run.definition_snapshot.nodes if n.id == source_node_id), None
+    )
+    if (
+        source is None
+        or snapshot_source is None
+        or source.type != snapshot_source.type
+        or source.type not in AIGC_MODEL_PRIMARY_OUTPUTS
+        or _is_layer_decomposition(source) != _is_layer_decomposition(snapshot_source)
+    ):
+        return "source_changed"
+    if latest_success_run_number > run.run_number:
+        return "stale_run"
+    return None
 
 
 def materialize_model_output_definition(
@@ -90,8 +157,13 @@ def materialize_model_output_definition(
         (node for node in definition.nodes if node.id == source_node_id),
         None,
     )
+    if _is_layer_decomposition(source):
+        if result.kind != AigcResultKind.LAYER_SET or result.layer_set is None:
+            return ModelOutputMaterialization(definition, False, "result_unavailable")
+        return _materialize_layer_canvas(definition, source)
+
     mapping = (
-        AIGC_MODEL_OUTPUT_MATERIALIZATION.get(source.type)
+        AIGC_MODEL_PRIMARY_OUTPUTS.get(source.type)
         if source is not None
         else None
     )
@@ -102,8 +174,8 @@ def materialize_model_output_definition(
             reason="source_changed",
         )
     target_type, output_handle = mapping
-    primary = _primary_asset(result, output_handle)
-    if primary is None:
+    content = _primary_content(result, output_handle)
+    if content is None:
         return ModelOutputMaterialization(
             definition=definition,
             changed=False,
@@ -114,7 +186,8 @@ def materialize_model_output_definition(
         (
             node
             for node in definition.nodes
-            if isinstance(node, (ImageNode, VideoNode))
+            if isinstance(node, MANAGED_OUTPUT_NODES)
+            and node.type == target_type
             and node.config.generated_by_model_node_id == source_node_id
             and node.config.generated_output_handle == output_handle
         ),
@@ -123,23 +196,19 @@ def materialize_model_output_definition(
     nodes = list(definition.nodes)
     edges = list(definition.edges)
     if managed is not None:
-        if any(
-            edge.source_node_id == source_node_id
-            and edge.source_handle == output_handle
-            and edge.target_node_id != managed.id
-            for edge in edges
-        ):
-            return ModelOutputMaterialization(
-                definition=definition,
-                changed=False,
-                reason="output_connected",
-                node_id=managed.id,
-            )
+        content_updates = dict(content)
+        if isinstance(managed, ImageNode) and managed.config.asset_id != content["asset_id"]:
+            for annotation, binding in (
+                ("bbox", "bbox_asset_id"),
+                ("upstream_bbox", "upstream_bbox_asset_id"),
+            ):
+                if getattr(managed.config, binding) != content["asset_id"]:
+                    content_updates.update({annotation: None, binding: None})
         updated = managed.model_copy(
             update={
                 "config": managed.config.model_copy(
                     update={
-                        "asset_id": primary.asset_id,
+                        **content_updates,
                         "generated_from_run_id": run_id,
                     }
                 )
@@ -164,17 +233,6 @@ def materialize_model_output_definition(
             node_id=managed.id,
         )
 
-    if any(
-        edge.source_node_id == source_node_id
-        and edge.source_handle == output_handle
-        for edge in edges
-    ):
-        return ModelOutputMaterialization(
-            definition=definition,
-            changed=False,
-            reason="output_connected",
-        )
-
     position = _new_node_position(source, nodes)
     node_id = f"{target_type.value}-{uuid4()}"
     node_payload = {
@@ -183,17 +241,18 @@ def materialize_model_output_definition(
         "position": position.model_dump(),
         "size": {"width": 240, "height": 160},
         "config": {
-            "asset_id": primary.asset_id,
-            "title": None,
+            **content,
             "generated_by_model_node_id": source_node_id,
             "generated_output_handle": output_handle,
             "generated_from_run_id": run_id,
         },
     }
-    if target_type == AigcNodeType.IMAGE:
-        created = ImageNode.model_validate(node_payload)
-    else:
-        created = VideoNode.model_validate(node_payload)
+    created = {
+        AigcNodeType.TEXT: TextNode,
+        AigcNodeType.IMAGE: ImageNode,
+        AigcNodeType.VIDEO: VideoNode,
+        AigcNodeType.SUBTITLE: SubtitleNode,
+    }[target_type].model_validate(node_payload)
     nodes.append(created)
     _ensure_managed_edge(
         edges,
@@ -209,23 +268,74 @@ def materialize_model_output_definition(
     )
 
 
-def _primary_asset(
+def _materialize_layer_canvas(
+    definition: AigcPipelineDefinitionV2,
+    source: ImageToImageNode,
+) -> ModelOutputMaterialization:
+    canvas_ids = {
+        node.id for node in definition.nodes if isinstance(node, LayerCanvasNode)
+    }
+    existing = next(
+        (
+            edge for edge in definition.edges
+            if edge.source_node_id == source.id
+            and edge.source_handle == "layers"
+            and edge.target_node_id in canvas_ids
+            and edge.target_handle == "layers"
+        ),
+        None,
+    )
+    if existing is not None:
+        return ModelOutputMaterialization(
+            definition, False, "already_connected", existing.target_node_id,
+        )
+
+    nodes = list(definition.nodes)
+    edges = list(definition.edges)
+    canvas = LayerCanvasNode.model_validate({
+        "id": f"layer_canvas-{uuid4()}",
+        "type": AigcNodeType.LAYER_CANVAS,
+        "position": _new_node_position(source, nodes),
+        "size": {"width": 240, "height": 160},
+    })
+    nodes.append(canvas)
+    _ensure_managed_edge(
+        edges, source_node_id=source.id, output_handle="layers",
+        target_node_id=canvas.id,
+    )
+    return ModelOutputMaterialization(
+        _validated_definition(definition, nodes, edges), True, "created", canvas.id,
+    )
+
+
+def _primary_content(
     result: AigcTaskResult,
     output_handle: str,
-) -> AigcResultAsset | None:
+) -> dict[str, str] | None:
+    if output_handle == "text":
+        if result.kind == AigcResultKind.TEXT and result.text and result.text.strip():
+            return {"text": result.text}
+        return None
     if result.kind != AigcResultKind.ASSETS:
         return None
-    return next(
+    primary = next(
         (
             asset
             for asset in result.assets
             if asset.available
             and asset.ordinal == 0
             and asset.mime_type is not None
-            and asset.mime_type.lower().startswith(f"{output_handle}/")
+            and (
+                asset.mime_type.lower().startswith(f"{output_handle}/")
+                if output_handle != "subtitle"
+                else asset.mime_type.lower() in {
+                    "application/x-subrip", "application/srt", "text/srt", "text/plain",
+                }
+            )
         ),
         None,
     )
+    return {"asset_id": primary.asset_id} if primary is not None else None
 
 
 def _ensure_managed_edge(

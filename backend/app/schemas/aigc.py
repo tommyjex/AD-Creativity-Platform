@@ -16,8 +16,10 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictBool,
     StrictInt,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -119,6 +121,7 @@ class AigcNodeType(str, Enum):
     IMAGE = "image"
     VIDEO = "video"
     AUDIO = "audio"
+    SUBTITLE = "subtitle"
     TEXT_INPUT = "text_input"
     IMAGE_INPUT = "image_input"
     VIDEO_INPUT = "video_input"
@@ -148,6 +151,12 @@ AIGC_MODEL_OUTPUT_MATERIALIZATION: dict[
     AigcNodeType.VIDEO_GENERATION: (AigcNodeType.VIDEO, "video"),
     AigcNodeType.VIDEO_ENHANCEMENT: (AigcNodeType.VIDEO, "video"),
     AigcNodeType.VIDEO_FACE_BLUR: (AigcNodeType.VIDEO, "video"),
+}
+
+AIGC_MODEL_PRIMARY_OUTPUTS: dict[AigcNodeType, tuple[AigcNodeType, str]] = {
+    **AIGC_MODEL_OUTPUT_MATERIALIZATION,
+    AigcNodeType.LLM: (AigcNodeType.TEXT, "text"),
+    AigcNodeType.VIDEO_SUBTITLE_EXTRACTION: (AigcNodeType.SUBTITLE, "subtitle"),
 }
 
 
@@ -342,6 +351,7 @@ AigcImageOperation: TypeAlias = Literal[
     "layer_decomposition",
 ]
 AigcImageGenerationMode: TypeAlias = Literal["basic", "rgba"]
+AIGC_DEFAULT_LAYER_DECOMPOSITION_MODEL = AIGC_SEEDREAM_55_MODEL
 AIGC_IMAGE_MODEL_OPERATIONS: dict[str, frozenset[str]] = {
     AIGC_SEEDREAM_PRO_MODEL: frozenset(
         {"text_to_image", "image_to_image", "image_edit", "layer_decomposition"}
@@ -349,7 +359,9 @@ AIGC_IMAGE_MODEL_OPERATIONS: dict[str, frozenset[str]] = {
     AIGC_SEEDREAM_FLASH_MODEL: frozenset(
         {"text_to_image", "image_to_image", "image_edit"}
     ),
-    AIGC_SEEDREAM_55_MODEL: frozenset({"text_to_image", "image_to_image"}),
+    AIGC_SEEDREAM_55_MODEL: frozenset(
+        {"text_to_image", "image_to_image", "layer_decomposition"}
+    ),
 }
 
 
@@ -907,6 +919,16 @@ class TextConfig(TextInputConfig):
         lt=AIGC_JSON_PARSER_MAX_ITEMS,
         exclude_if=lambda value: value is None,
     )
+    generated_by_model_node_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        exclude_if=lambda value: value is None,
+    )
+    generated_output_handle: Literal["text"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     generated_from_run_id: str | None = Field(
         default=None,
         min_length=1,
@@ -923,6 +945,7 @@ class TextConfig(TextInputConfig):
 
     @field_validator(
         "generated_by_parser_node_id",
+        "generated_by_model_node_id",
         "generated_from_run_id",
     )
     @classmethod
@@ -942,7 +965,16 @@ class TextConfig(TextInputConfig):
             raise ValueError(
                 "managed text parser id and item index must be provided together"
             )
-        if self.generated_from_run_id is not None and not has_parser:
+        has_model = self.generated_by_model_node_id is not None
+        if has_parser and has_model:
+            raise ValueError("model and parser provenance are mutually exclusive")
+        if has_model or self.generated_output_handle is not None:
+            _validate_generated_model_output_fields(
+                self.generated_by_model_node_id,
+                self.generated_output_handle,
+                self.generated_from_run_id,
+            )
+        if self.generated_from_run_id is not None and not (has_parser or has_model):
             raise ValueError("managed text run id requires a managed parser key")
         return self
 
@@ -1066,10 +1098,62 @@ class AudioConfig(AudioInputConfig):
     title: str | None = Field(default=None, min_length=1, max_length=120)
 
 
-class LlmConfig(SchemaModel):
+class SubtitleConfig(VideoConfig):
+    generated_output_handle: Literal["subtitle"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+
+
+class ModelLocalAssetConfig(SchemaModel):
+    # A valid wire takes precedence per port; retain local values for disconnect.
+    local_asset_ids: dict[str, list[str]] = Field(
+        default_factory=dict,
+        exclude_if=lambda value: not value,
+    )
+
+    @field_validator("local_asset_ids", mode="before")
+    @classmethod
+    def validate_local_assets(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            raise ValueError("local_asset_ids must be a port map")
+        normalized: dict[str, list[str]] = {}
+        ports = cls.local_asset_ports()
+        for port, asset_ids in value.items():
+            if not isinstance(port, str) or port not in ports:
+                raise ValueError("unsupported local asset port")
+            if not isinstance(asset_ids, list) or len(asset_ids) > ports[port]:
+                raise ValueError("invalid local asset list")
+            if any(
+                not isinstance(asset_id, str)
+                or not asset_id.strip()
+                or len(asset_id.strip()) > 120
+                for asset_id in asset_ids
+            ):
+                raise ValueError("invalid local asset id")
+            normalized[port] = [asset_id.strip() for asset_id in asset_ids]
+        return normalized
+
+    @classmethod
+    def local_asset_ports(cls) -> dict[str, int]:
+        return {"video": 1}
+
+
+class ModelLocalPromptConfig(ModelLocalAssetConfig):
+    local_prompt: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+
+
+class LlmConfig(ModelLocalPromptConfig):
     model: str = Field(default=AIGC_DEFAULT_TEXT_MODEL, min_length=1, max_length=255)
     system_prompt: str = Field(default="", max_length=12000)
     temperature: float = Field(default=0.7, ge=0, le=2)
+
+    @classmethod
+    def local_asset_ports(cls) -> dict[str, int]:
+        return {"image": 1}
 
 
 class JsonParserConfig(SchemaModel):
@@ -1091,12 +1175,33 @@ class JsonParserConfig(SchemaModel):
         return normalized
 
 
-class ImageModelConfig(SchemaModel):
+class AigcImagePromptText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["text"]
+    text: str
+
+
+class AigcImagePromptReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["reference"]
+    key: str = Field(min_length=1, max_length=160)
+    name: str = Field(min_length=1)
+
+
+class ImageModelConfig(ModelLocalPromptConfig):
+    local_image_slots: list[str] = Field(default_factory=list, max_length=10, exclude_if=lambda value: not value)
+    local_prompt_parts: list[Annotated[
+        AigcImagePromptText | AigcImagePromptReference, Field(discriminator="type")
+    ]] = Field(default_factory=list, exclude_if=lambda value: not value)
     model: AigcImageModel = AIGC_DEFAULT_IMAGE_MODEL
     aspect_ratio: AigcImageAspectRatio = "1:1"
     size: AigcImageSize = "2K"
     format: AigcImageFormat = "png"
     generation_mode: AigcImageGenerationMode = "basic"
+
+    @classmethod
+    def local_asset_ports(cls) -> dict[str, int]:
+        return {"image": 10, "edit_image": 1}
 
     @model_validator(mode="after")
     def validate_generation_contract(self) -> ImageModelConfig:
@@ -1114,6 +1219,7 @@ class ImageModelConfig(SchemaModel):
 
 class ImageToImageConfig(ImageModelConfig):
     operation: AigcImageOperation = "image_to_image"
+    auto_route: StrictBool = False
     size: AigcImageToImageSize = "2K"
 
     @model_validator(mode="before")
@@ -1122,13 +1228,18 @@ class ImageToImageConfig(ImageModelConfig):
         if (
             isinstance(value, dict)
             and value.get("operation") == "layer_decomposition"
-            and "size" not in value
         ):
-            return {**value, "size": "auto"}
+            return {
+                "size": "auto",
+                "model": AIGC_DEFAULT_LAYER_DECOMPOSITION_MODEL,
+                **value,
+            }
         return value
 
     @model_validator(mode="after")
     def validate_operation_size(self) -> "ImageToImageConfig":
+        if self.auto_route and self.operation != "image_to_image":
+            raise ValueError("invalid auto_route")
         if self.operation in {"text_to_image", "image_to_image"}:
             if self.size == "auto":
                 raise ValueError("auto size is only supported for layer_decomposition")
@@ -1140,6 +1251,13 @@ class ImageToImageConfig(ImageModelConfig):
                 f"{self.operation} only supports 1K, 1.5K, or 2K image sizes"
             )
         return self
+
+    @model_serializer(mode="wrap")
+    def serialize_image_config(self, handler):
+        config = handler(self)
+        if not self.auto_route:
+            config.pop("auto_route", None)
+        return config
 
 
 def normalize_aigc_image_generation_config(
@@ -1181,7 +1299,17 @@ class LayerCompositeConfig(SchemaModel):
     pass
 
 
-class VideoGenerationConfig(SchemaModel):
+class VideoGenerationConfig(ModelLocalPromptConfig):
+    @classmethod
+    def local_asset_ports(cls) -> dict[str, int]:
+        return {
+            "first_frame": 1,
+            "last_frame": 1,
+            "reference_images": 30,
+            "reference_videos": 10,
+            "reference_audios": 10,
+        }
+
     model: SeedanceModel = SEEDANCE_DEFAULT_MODEL
     generation_mode: AigcVideoGenerationMode = (
         AigcVideoGenerationMode.TEXT_TO_VIDEO
@@ -1202,7 +1330,7 @@ class VideoGenerationConfig(SchemaModel):
         return self
 
 
-class VideoEnhancementConfig(SchemaModel):
+class VideoEnhancementConfig(ModelLocalAssetConfig):
     tool_version: AigcVideoEnhancementToolVersion = "standard"
     scene: AigcVideoEnhancementScene | None = "aigc"
     enhance_style: AigcVideoEnhancementStyle = "hd"
@@ -1283,12 +1411,12 @@ class VideoEnhancementConfig(SchemaModel):
             raise ValueError("16-bit input duration must not exceed 40 seconds")
 
 
-class VideoFaceBlurConfig(SchemaModel):
+class VideoFaceBlurConfig(ModelLocalAssetConfig):
     mask_mode: AigcVideoFaceBlurMaskMode = "mosaic"
     mask_strength: AigcVideoFaceBlurMaskStrength = "medium"
 
 
-class VideoSubtitleExtractionConfig(SchemaModel):
+class VideoSubtitleExtractionConfig(ModelLocalAssetConfig):
     mode: Literal["Subtitle"] = "Subtitle"
 
 
@@ -1944,6 +2072,11 @@ class AudioNode(AigcNodeBase):
     config: AudioConfig = Field(default_factory=AudioConfig)
 
 
+class SubtitleNode(AigcNodeBase):
+    type: Literal[AigcNodeType.SUBTITLE]
+    config: SubtitleConfig = Field(default_factory=SubtitleConfig)
+
+
 class LlmNode(AigcNodeBase):
     type: Literal[AigcNodeType.LLM]
     config: LlmConfig = Field(default_factory=LlmConfig)
@@ -2041,6 +2174,7 @@ AigcV2Node: TypeAlias = Annotated[
     | ImageNode
     | VideoNode
     | AudioNode
+    | SubtitleNode
     | LlmNode
     | TextToImageNode
     | ImageToImageNode
@@ -2128,7 +2262,7 @@ class AigcPipelineDefinitionV2(SchemaModel):
         generated_media = [
             node
             for node in self.nodes
-            if isinstance(node, (ImageNode, VideoNode))
+            if isinstance(node, (TextNode, ImageNode, VideoNode, SubtitleNode))
             and node.config.generated_by_model_node_id is not None
             and node.config.generated_output_handle is not None
         ]
@@ -2149,7 +2283,7 @@ class AigcPipelineDefinitionV2(SchemaModel):
             assert output_handle is not None
             source = node_by_id.get(source_node_id)
             expected = (
-                AIGC_MODEL_OUTPUT_MATERIALIZATION.get(source.type)
+                AIGC_MODEL_PRIMARY_OUTPUTS.get(source.type)
                 if source is not None
                 else None
             )
@@ -2279,6 +2413,14 @@ AIGC_V2_MODALITY_NODE_REGISTRY: tuple[AigcNodeRegistryItem, ...] = (
             )
         ],
         outputs=[_port("audio", "音频", AigcPortType.AUDIO_ASSET)],
+    ),
+    AigcNodeRegistryItem(
+        type=AigcNodeType.SUBTITLE,
+        label="字幕节点",
+        category=AigcNodeCategory.MODALITY,
+        executable=False,
+        inputs=[_port("subtitle", "字幕", AigcPortType.SUBTITLE_ASSET, required=False)],
+        outputs=[_port("subtitle", "字幕", AigcPortType.SUBTITLE_ASSET)],
     ),
 )
 

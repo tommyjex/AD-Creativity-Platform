@@ -14,6 +14,7 @@ import backend.app.services.aigc_executor as executor_module
 from backend.app.repositories import InMemoryRepository
 from backend.app.schemas import (
     AigcPipelineCreate,
+    AigcPipelineDefinitionV2,
     AigcPipelineRunCreate,
     AigcPipelineRunStatus,
     AigcPipelineUpdate,
@@ -252,15 +253,23 @@ def test_model_switch_invalidates_only_generation_and_downstream_cache():
         try:
             first = await runtime.submit_run(
                 pipeline.id,
-                AigcPipelineRunCreate(expected_revision=0, mode="full"),
+                AigcPipelineRunCreate(expected_revision=pipeline.revision, mode="full"),
                 idempotency_key="flash-first",
             )
             await runtime.wait_until_idle()
             first = repository.get_aigc_run(first.run.id)
+            pipeline = repository.get_aigc_pipeline(pipeline.id)
+            assert pipeline.revision > first.run.pipeline_revision
+            managed = {
+                item.id
+                for item in pipeline.definition.nodes
+                if getattr(item.config, "generated_by_model_node_id", None)
+            }
+            assert managed
             cached = await runtime.submit_run(
                 pipeline.id,
                 AigcPipelineRunCreate(
-                    expected_revision=0,
+                    expected_revision=pipeline.revision,
                     mode="from_node",
                     start_node_id="consumer",
                 ),
@@ -268,12 +277,17 @@ def test_model_switch_invalidates_only_generation_and_downstream_cache():
             )
             await runtime.wait_until_idle()
             cached = repository.get_aigc_run(cached.run.id)
+            pipeline = repository.get_aigc_pipeline(pipeline.id)
+            payload = pipeline.definition.model_dump(mode="json", by_alias=True)
+            next(item for item in payload["nodes"] if item["id"] == "generate")[
+                "config"
+            ]["model"] = STANDARD
             pipeline = repository.update_aigc_pipeline(
                 pipeline.id,
                 AigcPipelineUpdate(
-                    expected_revision=0,
+                    expected_revision=pipeline.revision,
                     name=pipeline.name,
-                    definition=flash_definition(STANDARD, downstream=True),
+                    definition=AigcPipelineDefinitionV2.model_validate(payload),
                 ),
             )
             gateway.result_assets_by_node["generate"] = [
@@ -291,6 +305,13 @@ def test_model_switch_invalidates_only_generation_and_downstream_cache():
                 idempotency_key="standard-changed",
             )
             await runtime.wait_until_idle()
+            current = repository.get_aigc_pipeline(pipeline.id)
+            assert managed <= {item.id for item in current.definition.nodes}
+            generated = next(
+                item for item in current.definition.nodes
+                if getattr(item.config, "generated_by_model_node_id", None) == "generate"
+            )
+            assert generated.config.asset_id == "standard-output"
             return first, cached, repository.get_aigc_run(changed.run.id), gateway
         finally:
             await runtime.stop()
@@ -300,6 +321,12 @@ def test_model_switch_invalidates_only_generation_and_downstream_cache():
     reused = {item.node_id: item for item in cached.nodes}
     after = {item.node_id: item for item in changed.nodes}
     assert reused["generate"].status == AigcRunNodeStatus.REUSED
+    assert reused["generate"].attempts == []
+    assert reused["generate"].result == before["generate"].result
+    assert reused["generate"].input_hash == before["generate"].input_hash
+    assert reused["other"].status == AigcRunNodeStatus.IDLE
+    assert before["generate"].result.assets[0].asset_id == "flash-output"
+    assert after["generate"].result.assets[0].asset_id == "standard-output"
     assert (
         after["generate"].status
         == after["consumer"].status

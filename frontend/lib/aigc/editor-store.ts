@@ -613,7 +613,9 @@ export function createAigcEditorStore(
       generatedTarget !== undefined &&
       systemEdgeKey(removedEdge, state.definition.nodes) !== null &&
       (generatedTarget.type === "image" ||
-        generatedTarget.type === "video");
+        generatedTarget.type === "video" ||
+        generatedTarget.type === "text" ||
+        generatedTarget.type === "subtitle");
     const definition = {
       ...state.definition,
       edges: state.definition.edges.filter((edge) => edge.id !== edgeId),
@@ -633,7 +635,8 @@ export function createAigcEditorStore(
                   }
                 }
               : node.id === removedEdge.targetNodeId &&
-                  (node.type === "image" || node.type === "video") &&
+                  (node.type === "image" || node.type === "video" ||
+                    node.type === "text" || node.type === "subtitle") &&
                   detachesGeneratedMedia
                 ? {
                     ...node,
@@ -723,26 +726,6 @@ export function mergeAigcServerRevision(
   server: Readonly<AigcEditorSnapshot>,
   authoritativeNodeNames: ReadonlyMap<string, string> = new Map()
 ): AigcEditorSnapshot {
-  // #region debug-point C:merge-input
-  if (typeof window !== "undefined" && typeof fetch !== "undefined") {
-    void fetch("http://127.0.0.1:7777/event", {
-      method: "POST",
-      body: JSON.stringify({
-        sessionId: "pipeline-nodes-missing",
-        runId: "post-fix",
-        hypothesisId: "C",
-        location: "frontend/lib/aigc/editor-store.ts:mergeAigcServerRevision",
-        msg: "[DEBUG] Merge input snapshots",
-        data: {
-          baseNodeIds: base.definition.nodes.map((node) => node.id),
-          localNodeIds: local.definition.nodes.map((node) => node.id),
-          serverNodeIds: server.definition.nodes.map((node) => node.id)
-        },
-        ts: Date.now()
-      })
-    }).catch(() => {});
-  }
-  // #endregion
   return {
     definition: mergeAigcServerDefinition(
       base.definition,
@@ -891,25 +874,6 @@ function mergeAigcServerDefinition(
     }
   }
 
-  // #region debug-point C:merge-output
-  if (typeof window !== "undefined" && typeof fetch !== "undefined") {
-    void fetch("http://127.0.0.1:7777/event", {
-      method: "POST",
-      body: JSON.stringify({
-        sessionId: "pipeline-nodes-missing",
-        runId: "post-fix",
-        hypothesisId: "C",
-        location: "frontend/lib/aigc/editor-store.ts:mergeAigcServerDefinition",
-        msg: "[DEBUG] Merge output definition",
-        data: {
-          nodeIds: nodes.map((node) => node.id),
-          edgeIds: edges.map((edge) => edge.id)
-        },
-        ts: Date.now()
-      })
-    }).catch(() => {});
-  }
-  // #endregion
   return {
     schemaVersion: 2,
     nodes,
@@ -931,7 +895,8 @@ function managedNodeKey(node: AigcV2Node): string | null {
     ].join("\u0000");
   }
   if (
-    (node.type === "image" || node.type === "video") &&
+    (node.type === "image" || node.type === "video" ||
+      node.type === "text" || node.type === "subtitle") &&
     typeof node.config.generated_by_model_node_id === "string" &&
     node.config.generated_output_handle === node.type
   ) {
@@ -960,7 +925,8 @@ function systemEdgeKey(
     return managedKey;
   }
   if (
-    (target.type === "image" || target.type === "video") &&
+    (target.type === "image" || target.type === "video" ||
+      target.type === "text" || target.type === "subtitle") &&
     edge.sourceNodeId === target.config.generated_by_model_node_id &&
     edge.sourceHandle === target.config.generated_output_handle &&
     edge.targetHandle === target.type
@@ -996,12 +962,14 @@ function mergeManagedNode(
   } as AigcV2Node;
   if (
     base &&
-    (local.type === "image" || local.type === "video") &&
+    (local.type === "image" || local.type === "video" ||
+      local.type === "text" || local.type === "subtitle") &&
     local.type === base.type &&
     server.type === local.type
   ) {
     const authoritative = new Set([
       "asset_id",
+      "text",
       "generated_by_model_node_id",
       "generated_output_handle",
       "generated_from_run_id"
@@ -1175,7 +1143,7 @@ function createNode(
       }
     };
   }
-  if (nodeType === "video" || nodeType === "audio") {
+  if (nodeType === "video" || nodeType === "audio" || nodeType === "subtitle") {
     return {
       ...common,
       type: nodeType,
@@ -1258,6 +1226,7 @@ function createNode(
       size: "2K",
       format: "png",
       operation: AIGC_DEFAULT_IMAGE_OPERATION,
+      auto_route: true,
       generation_mode: "basic"
     }
   } as AigcV2Node;
@@ -1285,7 +1254,8 @@ export function deriveAigcModalityNodeMode(
     node?.type !== "text" &&
     node?.type !== "image" &&
     node?.type !== "video" &&
-    node?.type !== "audio"
+    node?.type !== "audio" &&
+    node?.type !== "subtitle"
   ) {
     return null;
   }

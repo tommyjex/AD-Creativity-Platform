@@ -153,6 +153,16 @@ function runDetail(
 }
 
 describe("AIGC layer canvas helpers", () => {
+  it("treats an untouched canvas as ready to edit any connected snapshot", () => {
+    const config = {
+      selected_layer_id: null,
+      source_layer_set: null,
+      transform_patches: []
+    };
+    expect(layerCanvasSourceIsCurrent(config, layerSet)).toBe(true);
+    expect(applyLayerCanvasConfig(layerSet, config)).toEqual(layerSet.layers);
+  });
+
   it("restores matching saved patches and rejects stale source digests", () => {
     const config = {
       selected_layer_id: "layer-1",

@@ -36,8 +36,9 @@ from backend.app.schemas import (
     VideoGenerationNode,
 )
 from backend.app.schemas.aigc import (
-    AIGC_SEEDREAM_PRO_MODEL,
+    seedream_model_supports_operation,
     AigcV2Node,
+    ModelLocalAssetConfig,
     seedream_model_supports_generation_mode,
     seedream_model_supports_operation,
 )
@@ -123,6 +124,53 @@ VIDEO_REFERENCE_LIMIT_ATTRIBUTES = {
     "reference_videos": "max_reference_videos",
     "reference_audios": "max_reference_audios",
 }
+
+
+def effective_model_local_inputs(node, edges) -> dict[str, object]:
+    if not isinstance(node.config, ModelLocalAssetConfig):
+        return {}
+    connected = {
+        edge.target_handle for edge in edges if edge.target_node_id == node.id
+    }
+    values: dict[str, object] = {
+        port: list(asset_ids)
+        for port, asset_ids in node.config.local_asset_ids.items()
+        if port not in connected and asset_ids
+        and (not isinstance(node, ImageToImageNode)
+             or _image_port_enabled(node, port, output=False))
+    }
+    prompt = getattr(node.config, "local_prompt", None)
+    if "prompt" not in connected and prompt is not None:
+        if node.type in {AigcNodeType.IMAGE_TO_IMAGE, AigcNodeType.TEXT_TO_IMAGE}:
+            prompt = _compile_local_image_prompt(node, edges, values.get("image", []), prompt)
+        values["prompt"] = prompt
+    return values
+
+
+def _compile_local_image_prompt(node, edges, local_images, prompt: str) -> str:
+    # The plain text projection also lets older clients replace the prompt.
+    parts = node.config.local_prompt_parts
+    if not parts or "".join(p.text if p.type == "text" else p.name for p in parts) != prompt:
+        return prompt
+    keys = []
+    if isinstance(node, ImageToImageNode) and node.config.operation == "image_to_image":
+        # Execution consumes these same incoming edges in order; wires shadow local images.
+        keys = [
+            f"edge:{edge.id}" for edge in edges
+            if edge.target_node_id == node.id and edge.target_handle == "image"
+        ]
+        if not keys:
+            slots = node.config.local_image_slots
+            valid_slots = len(slots) == len(local_images) and len(set(slots)) == len(slots) and all(slots)
+            keys = [
+                f"local:{slots[i] if valid_slots else f'legacy:{i}:{asset_id}'}"
+                for i, asset_id in enumerate(local_images)
+            ]
+    numbers = {key: index for index, key in enumerate(keys, 1)}
+    return "".join(
+        p.text if p.type == "text" else f"@图{numbers[p.key]}" if p.key in numbers else p.name
+        for p in parts
+    )
 
 
 def validate_aigc_dag(
@@ -331,6 +379,42 @@ def validate_aigc_dag(
     semantic_node_by_id = {
         node.id: node for node in semantic_definition.nodes
     }
+    for node in semantic_definition.nodes:
+        for handle, value in effective_model_local_inputs(
+            node, semantic_definition.edges
+        ).items():
+            port = _port(node, handle, output=False)
+            if port is None or not _image_port_enabled(node, handle, output=False):
+                raise AigcDagValidationError(
+                    "input_not_allowed_for_operation",
+                    f"{handle} local input is not enabled",
+                    node_id=node.id,
+                )
+            if isinstance(node, VideoGenerationNode) and port.modes and (
+                node.config.generation_mode not in port.modes
+            ):
+                raise AigcDagValidationError(
+                    "input_not_allowed_for_mode",
+                    f"{handle} local input is not allowed for this mode",
+                    node_id=node.id,
+                )
+            count = int(bool(value.strip())) if handle == "prompt" else len(value)
+            if count > _max_input_connections(node, handle):
+                raise AigcDagValidationError(
+                    "input_connection_limit_exceeded",
+                    f"{handle} local input limit exceeded",
+                    node_id=node.id,
+                )
+            if require_complete and handle != "prompt" and (
+                available_asset_ids is not None
+                and any(asset_id not in available_asset_ids for asset_id in value)
+            ):
+                raise AigcDagValidationError(
+                    "asset_unavailable",
+                    f"{handle} local asset is unavailable",
+                    node_id=node.id,
+                )
+            semantic_input_counts[(node.id, handle)] = count
 
     _validate_bbox_prompt_references(
         semantic_definition,
@@ -358,7 +442,7 @@ def validate_aigc_dag(
                 if (
                     not isinstance(node, ImageToImageNode)
                     and port.required
-                    and input_connection_counts[(node.id, port.id)] == 0
+                    and semantic_input_counts[(node.id, port.id)] == 0
                 ):
                     raise AigcDagValidationError(
                         "required_input_missing",
@@ -449,11 +533,11 @@ def _validate_image_node_connections(
         operation = node.config.operation
         if (
             operation == "layer_decomposition"
-            and node.config.model != AIGC_SEEDREAM_PRO_MODEL
+            and not seedream_model_supports_operation(node.config.model, operation)
         ):
             raise AigcDagValidationError(
                 "model_not_supported_for_operation",
-                "layer_decomposition requires Seedream 5.0 Pro",
+                "layer_decomposition requires a supported Seedream model",
                 node_id=node.id,
             )
         if operation == "image_edit":
@@ -484,7 +568,7 @@ def _validate_image_node_connections(
                 )
         if not require_complete:
             continue
-        if operation == "image_to_image" and counts["image"] == 0:
+        if operation == "image_to_image" and not node.config.auto_route and counts["image"] == 0:
             raise AigcDagValidationError(
                 "required_input_missing",
                 "image_to_image requires a connected image",

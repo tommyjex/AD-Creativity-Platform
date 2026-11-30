@@ -200,6 +200,20 @@ const MATERIALIZED_OUTPUT_PIPELINE: AigcPipeline = {
           generated_output_handle: "image",
           generated_from_run_id: "acceptance-materialized-run"
         }
+      },
+      {
+        id: "decomposition-model",
+        type: "image_to_image",
+        custom_name: "图层拆分模型",
+        position: { x: 700, y: 40 },
+        size: { width: 240, height: 180 },
+        config: {
+          operation: "layer_decomposition",
+          model: "doubao-seedream-5-5-261028",
+          aspect_ratio: "1:1",
+          size: "auto",
+          format: "png"
+        }
       }
     ],
     edges: [

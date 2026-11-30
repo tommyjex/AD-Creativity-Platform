@@ -1945,7 +1945,7 @@ def test_gateway_passes_ten_img2img_assets_in_order(
         AigcTaskType.IMAGE_TO_IMAGE,
         {
             "model": AIGC_DEFAULT_IMAGE_MODEL,
-            "prompt": "融合全部参考图",
+            "prompt": "用@图1作为底图，融合@图10",
             "reference_asset_ids": asset_ids,
         },
     )
@@ -1953,6 +1953,7 @@ def test_gateway_passes_ten_img2img_assets_in_order(
     asyncio.run(gateway.execute(task))
 
     request = generation.image_requests[0]
+    assert request["prompt"].startswith("用@图1作为底图，融合@图10\n")
     assert f"/{asset_ids[0]}.png?" in request["source_image_url"]
     reference_urls = request["reference_image_urls"]
     assert isinstance(reference_urls, list)
@@ -2051,7 +2052,7 @@ def test_gateway_decomposes_image_and_persists_internal_layer_snapshot(
     task = create_persisted_task(
         repository,
         AigcTaskType.LAYER_DECOMPOSITION,
-        layer_decomposition_params(),
+        {**layer_decomposition_params(), "generation_mode": "basic"},
     )
 
     execution = asyncio.run(gateway.execute(task))

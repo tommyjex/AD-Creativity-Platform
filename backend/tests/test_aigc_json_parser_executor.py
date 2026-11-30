@@ -126,7 +126,7 @@ def test_json_parser_first_run_executes_locally_and_materializes_atomically() ->
     assert [item.text for item in parser.result.items] == ["one", "two"]
     assert parser.input_hash is not None
     assert gateway.calls == {"independent": 1}
-    assert pipeline.revision == 1
+    assert pipeline.revision == 2
     managed = [
         item
         for item in pipeline.definition.nodes
@@ -178,7 +178,7 @@ def test_json_parser_empty_array_succeeds_without_creating_managed_nodes() -> No
     assert detail.run.status == AigcPipelineRunStatus.SUCCEEDED
     assert parser.result.kind == AigcResultKind.TEXT_ITEMS
     assert parser.result.items == []
-    assert pipeline.revision == 1
+    assert pipeline.revision == 2
     assert not any(
         item.type.value == "text"
         and item.config.generated_by_parser_node_id == "parser"
@@ -302,7 +302,7 @@ def test_json_parser_failure_cache_retry_and_queued_cancellation() -> None:
                     name=pipeline.name,
                     description=pipeline.description,
                     definition=AigcPipelineDefinitionV2.model_validate(payload),
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                 ),
             )
             retried = await runtime.retry_node(

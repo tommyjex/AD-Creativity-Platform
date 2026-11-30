@@ -12,12 +12,18 @@ from .aigc import (
     ImageInputConfig,
     ImageOutputConfig,
     JsonParserConfig,
+    LlmConfig,
+    SubtitleConfig,
     TextConfig,
     TextInputConfig,
     TextOutputConfig,
     VideoConfig,
     VideoInputConfig,
     VideoOutputConfig,
+    VideoGenerationConfig,
+    VideoEnhancementConfig,
+    VideoFaceBlurConfig,
+    VideoSubtitleExtractionConfig,
     normalize_aigc_image_generation_config,
 )
 
@@ -32,7 +38,7 @@ LEGACY_MODALITY_TYPES = frozenset(
         "audio_input",
     }
 )
-V2_MODALITY_TYPES = frozenset({"text", "image", "video", "audio"})
+V2_MODALITY_TYPES = frozenset({"text", "image", "video", "audio", "subtitle"})
 
 
 class AigcDefinitionMigrationError(ValueError):
@@ -113,7 +119,7 @@ def _migrate_v1_node(node: dict[str, Any]) -> dict[str, Any]:
             AudioConfig,
             {**source, "title": None},
         )
-    return _normalize_image_generation_node(migrated)
+    return _normalize_v2_node(migrated)
 
 
 def _normalize_v2_node(node: dict[str, Any]) -> dict[str, Any]:
@@ -125,6 +131,12 @@ def _normalize_v2_node(node: dict[str, Any]) -> dict[str, Any]:
         "video": VideoConfig,
         "audio": AudioConfig,
         "json_parser": JsonParserConfig,
+        "subtitle": SubtitleConfig,
+        "llm": LlmConfig,
+        "video_generation": VideoGenerationConfig,
+        "video_enhancement": VideoEnhancementConfig,
+        "video_face_blur": VideoFaceBlurConfig,
+        "video_subtitle_extraction": VideoSubtitleExtractionConfig,
     }
     config_model = config_models.get(node.get("type"))
     if config_model is not None:

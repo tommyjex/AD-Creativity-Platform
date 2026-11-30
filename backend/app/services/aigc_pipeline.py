@@ -171,10 +171,13 @@ def canonicalize_aigc_definition(
                 config = node.get("config")
                 if not isinstance(config, dict):
                     continue
+                config.pop("local_asset_ids", None)
+                config.pop("local_image_slots", None)
                 if node.get("type") in {
                     "image",
                     "video",
                     "audio",
+                    "subtitle",
                 }:
                     config["asset_id"] = None
                     config.pop("generated_by_model_node_id", None)
@@ -186,6 +189,12 @@ def canonicalize_aigc_definition(
                         config["upstream_bbox"] = None
                         config["upstream_bbox_asset_id"] = None
                 elif node.get("type") == "text":
+                    if config.get("generated_by_model_node_id") is not None:
+                        config["text"] = ""
+                        config["upstream_text_override"] = None
+                        config.pop("generated_by_model_node_id", None)
+                        config.pop("generated_output_handle", None)
+                        config.pop("generated_from_run_id", None)
                     references = config.get("bbox_references", [])
                     if isinstance(references, list):
                         config["bbox_references"] = [

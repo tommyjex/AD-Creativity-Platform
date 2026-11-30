@@ -27,7 +27,7 @@ import {
 export const AIGC_DEFAULT_TEXT_MODEL = "doubao-seed-evolving";
 export const AIGC_DEFAULT_IMAGE_MODEL = SEEDREAM_NEW_NODE_DEFAULT_MODEL;
 export const AIGC_DEFAULT_JSON_PATH = "$.items";
-export const AIGC_DEFAULT_IMAGE_OPERATION = "text_to_image" as const;
+export const AIGC_DEFAULT_IMAGE_OPERATION = "image_to_image" as const;
 export const AIGC_DEFAULT_VIDEO_CONFIG: VideoGenerationConfig = {
   model: SEEDANCE_DEFAULT_MODEL,
   generation_mode: "text_to_video",
@@ -321,6 +321,15 @@ const AIGC_V2_MODALITY_NODE_REGISTRY = [
     executable: false,
     inputs: [port("audio", "音频", "audio_asset", { required: false })],
     outputs: [port("audio", "音频", "audio_asset")],
+    models: []
+  },
+  {
+    type: "subtitle",
+    label: "字幕节点",
+    category: "modality",
+    executable: false,
+    inputs: [port("subtitle", "字幕", "subtitle_asset", { required: false })],
+    outputs: [port("subtitle", "字幕", "subtitle_asset")],
     models: []
   }
 ] as const satisfies readonly AigcV2NodeRegistryItem[];

@@ -335,6 +335,7 @@ def test_node_registry_exposes_only_schema_version_two_nodes(
         "image",
         "video",
         "audio",
+        "subtitle",
         "llm",
         "text_to_image",
         "image_to_image",
@@ -2033,7 +2034,12 @@ def test_run_api_requires_idempotency_and_exposes_run_detail(
 
     duplicate = aigc_client.post(
         f"/api/aigc/pipelines/{pipeline['id']}/runs",
-        json={"expected_revision": 0, "mode": "full"},
+        json={
+            "expected_revision": aigc_client.get(
+                f"/api/aigc/pipelines/{pipeline['id']}"
+            ).json()["revision"],
+            "mode": "full",
+        },
         headers={"Idempotency-Key": "api-run-1"},
     )
     assert duplicate.status_code == 202

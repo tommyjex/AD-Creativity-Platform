@@ -1,3 +1,4 @@
+import { findUpstreamLayerSet } from "@/lib/aigc/layers";
 import type {
   AigcPipelineDefinition,
   AigcPipelineDefinitionV2,
@@ -156,7 +157,7 @@ export function createAigcRunProjection(
   details: ReadonlyMap<string, AigcPipelineRunDetail>,
   selectedRunId: string | null
 ): AigcRunProjection {
-  const currentNodeIds = new Set(definition.nodes.map((node) => node.id));
+  const currentNodes = new Map(definition.nodes.map((node) => [node.id, node]));
   const newestFirst = newestRunsFirst(runs);
   const activeRuns = newestFirst.filter((run) =>
     ACTIVE_AIGC_RUN_STATUSES.has(run.status)
@@ -232,17 +233,17 @@ export function createAigcRunProjection(
   return {
     isNodeActive(nodeId) {
       return (
-        currentNodeIds.has(nodeId) &&
+        currentNodes.has(nodeId) &&
         activeRunForNodeId(nodeId) !== null
       );
     },
     activeRunForNode(nodeId) {
-      if (!currentNodeIds.has(nodeId)) return null;
+      if (!currentNodes.has(nodeId)) return null;
       const run = activeRunForNodeId(nodeId);
       return run ? details.get(run.id) ?? null : null;
     },
     displayRunForNode(nodeId) {
-      if (!currentNodeIds.has(nodeId)) return null;
+      if (!currentNodes.has(nodeId)) return null;
       const selectedRun = selectedRunForNode(nodeId);
       if (selectedRun) return selectedRun;
       const node = definition.nodes.find(
@@ -264,7 +265,20 @@ export function createAigcRunProjection(
       );
     },
     latestSuccessfulRunForNode(nodeId) {
-      if (!currentNodeIds.has(nodeId)) return null;
+      const node = currentNodes.get(nodeId);
+      if (!node) return null;
+      if (node.type === "layer_canvas") {
+        // A canvas may be added after the upstream result's Run was planned.
+        const hasLayerSet = (detail: AigcPipelineRunDetail) =>
+          !detail.run.cancellation_requested &&
+          detail.run.status !== "canceled" &&
+          findUpstreamLayerSet(definition.edges, nodeId, [detail]) !== null;
+        if (selectedDetail && hasLayerSet(selectedDetail)) return selectedDetail;
+        for (const run of newestFirst) {
+          const detail = details.get(run.id);
+          if (detail && hasLayerSet(detail)) return detail;
+        }
+      }
       return detailForNode(successfulRuns, nodeId);
     },
     hasAnyActiveRun: activeRuns.length > 0
@@ -275,7 +289,8 @@ function generatedMediaRunId(
   node: AigcDefinition["nodes"][number]
 ): string | null {
   if (
-    (node.type !== "image" && node.type !== "video") ||
+    (node.type !== "image" && node.type !== "video" &&
+      node.type !== "text" && node.type !== "subtitle") ||
     typeof node.config.generated_by_model_node_id !== "string" ||
     node.config.generated_output_handle !== node.type ||
     typeof node.config.generated_from_run_id !== "string"

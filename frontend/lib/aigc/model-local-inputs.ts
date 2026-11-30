@@ -1,0 +1,49 @@
+import type { ModelLocalAssetConfig } from "@/lib/aigc/types";
+
+export const AIGC_LOCAL_ASSET_PORTS: Record<string, Readonly<Record<string, number>>> = {
+  llm: { image: 1 },
+  text_to_image: { image: 10, edit_image: 1 },
+  image_to_image: { image: 10, edit_image: 1 },
+  video_generation: {
+    first_frame: 1, last_frame: 1, reference_images: 30,
+    reference_videos: 10, reference_audios: 10
+  },
+  video_enhancement: { video: 1 },
+  video_face_blur: { video: 1 },
+  video_subtitle_extraction: { video: 1 }
+};
+
+export function normalizeModelLocalInputs(
+  config: Record<string, unknown>,
+  nodeType: string
+): { local_prompt?: string | null } & ModelLocalAssetConfig<string> {
+  const result: { local_prompt?: string | null } & ModelLocalAssetConfig<string> = {};
+  const ports = AIGC_LOCAL_ASSET_PORTS[nodeType];
+  if (!ports) return result;
+  if (config.local_prompt !== undefined) {
+    if (!["llm", "text_to_image", "image_to_image", "video_generation"].includes(nodeType)) {
+      throw new Error("local_prompt is unsupported");
+    }
+    if (config.local_prompt !== null && typeof config.local_prompt !== "string") {
+      throw new Error("local_prompt must be text");
+    }
+    result.local_prompt = config.local_prompt as string | null;
+  }
+  if (config.local_asset_ids !== undefined) {
+    const assets = config.local_asset_ids;
+    if (typeof assets !== "object" || assets === null || Array.isArray(assets)) {
+      throw new Error("local_asset_ids must be a port map");
+    }
+    result.local_asset_ids = {};
+    for (const [port, ids] of Object.entries(assets)) {
+      if (!Object.hasOwn(ports, port)) throw new Error("unsupported local asset port");
+      if (!Array.isArray(ids) || ids.length > ports[port] || ids.some(
+        (id) => typeof id !== "string" || !id.trim() || id.trim().length > 120
+      )) {
+        throw new Error("invalid local asset list");
+      }
+      result.local_asset_ids[port] = ids.map((id: string) => id.trim());
+    }
+  }
+  return result;
+}

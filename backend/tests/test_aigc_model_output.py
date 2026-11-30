@@ -8,7 +8,7 @@ from backend.app.repositories.aigc_model_output import (
     materialize_model_output_definition,
 )
 from backend.app.schemas import (
-    AIGC_MODEL_OUTPUT_MATERIALIZATION,
+    AIGC_MODEL_PRIMARY_OUTPUTS,
     AigcPipelineDefinitionV2,
     AigcResultAsset,
     AigcResultKind,
@@ -87,13 +87,15 @@ def test_contract_requires_complete_generated_source_fields() -> None:
 
     assert {
         node_type.value: (target.value, handle)
-        for node_type, (target, handle) in AIGC_MODEL_OUTPUT_MATERIALIZATION.items()
+        for node_type, (target, handle) in AIGC_MODEL_PRIMARY_OUTPUTS.items()
     } == {
         "text_to_image": ("image", "image"),
         "image_to_image": ("image", "image"),
         "video_generation": ("video", "video"),
         "video_enhancement": ("video", "video"),
         "video_face_blur": ("video", "video"),
+        "llm": ("text", "text"),
+        "video_subtitle_extraction": ("subtitle", "subtitle"),
     }
 
 
@@ -162,7 +164,7 @@ def test_materialization_creates_one_primary_image_in_nearest_free_slot() -> Non
     assert len(materialized.definition.edges) == 1
 
 
-def test_materialization_skips_other_outgoing_edge_and_unavailable_result() -> None:
+def test_materialization_keeps_other_outgoing_edge_and_skips_unavailable() -> None:
     connected = _definition(
         extra_nodes=[_node("manual", "image", 620)],
         edges=[
@@ -198,8 +200,10 @@ def test_materialization_skips_other_outgoing_edge_and_unavailable_result() -> N
         ),
     )
 
-    assert skipped.changed is False
-    assert skipped.reason == "output_connected"
+    assert skipped.changed is True
+    assert skipped.reason == "created"
+    assert connected.nodes[1] in skipped.definition.nodes
+    assert connected.edges[0] in skipped.definition.edges
     assert unavailable.changed is False
     assert unavailable.reason == "result_unavailable"
 
@@ -248,7 +252,7 @@ def test_rerun_reuses_node_and_preserves_user_fields_and_downstream() -> None:
     assert any(edge.id == "downstream" for edge in rerun.definition.edges)
 
 
-def test_rerun_skips_when_source_output_has_another_downstream() -> None:
+def test_rerun_updates_when_source_output_has_another_downstream() -> None:
     first = materialize_model_output_definition(
         _definition(),
         source_node_id="model",
@@ -277,10 +281,11 @@ def test_rerun_skips_when_source_output_has_another_downstream() -> None:
     generated = next(
         node for node in rerun.definition.nodes if node.id == first.node_id
     )
-    assert rerun.changed is False
-    assert rerun.reason == "output_connected"
-    assert generated.config.asset_id == "first"
-    assert generated.config.generated_from_run_id == "run-1"
+    assert rerun.changed is True
+    assert rerun.reason == "updated"
+    assert generated.config.asset_id == "second"
+    assert generated.config.generated_from_run_id == "run-2"
+    assert any(edge.id == "manual-edge" for edge in rerun.definition.edges)
 
 
 def test_materialization_skips_when_source_is_deleted_or_changes_type() -> None:
@@ -295,7 +300,7 @@ def test_materialization_skips_when_source_is_deleted_or_changes_type() -> None:
         result=_result(("primary", 0, "image/png", True)),
     )
     changed = materialize_model_output_definition(
-        _definition("llm"),
+        _definition("text"),
         source_node_id="model",
         run_id="run-1",
         result=_result(("primary", 0, "image/png", True)),
@@ -356,3 +361,150 @@ def test_deleted_managed_edge_detaches_and_video_tail_never_creates_image() -> N
     assert old_after.config.asset_id == "image"
     assert old_after.config.generated_by_model_node_id is None
     assert new_after.config.asset_id == "replacement"
+
+
+@pytest.mark.parametrize(
+    ("source_type", "target_type", "handle", "result", "field", "value"),
+    [
+        ("llm", "text", "text",
+         AigcTaskResult(kind="text", text="  preserved\ntext  "), "text",
+         "  preserved\ntext  "),
+        ("video_subtitle_extraction", "subtitle", "subtitle",
+         _result(("srt", 0, "application/x-subrip", True)), "asset_id", "srt"),
+        ("video_enhancement", "video", "video",
+         _result(("video", 0, "video/mp4", True)), "asset_id", "video"),
+        ("video_face_blur", "video", "video",
+         _result(("video", 0, "video/mp4", True)), "asset_id", "video"),
+        ("image_to_image", "image", "image",
+         _result(("image", 0, "image/png", True)), "asset_id", "image"),
+    ],
+)
+def test_primary_modalities_roundtrip_and_detach(
+    source_type, target_type, handle, result, field, value,
+) -> None:
+    first = materialize_model_output_definition(
+        _definition(source_type), source_node_id="model", run_id="run-1",
+        result=result,
+    )
+    restored = AigcPipelineDefinitionV2.model_validate_json(
+        first.definition.model_dump_json(by_alias=True)
+    )
+    generated = next(n for n in restored.nodes if n.id == first.node_id)
+    assert generated.type.value == target_type
+    assert getattr(generated.config, field) == value
+    assert generated.config.generated_by_model_node_id == "model"
+    assert generated.config.generated_output_handle == handle
+    assert restored.edges[0].source_handle == handle
+    assert restored.edges[0].target_handle == handle
+    duplicate = materialize_model_output_definition(
+        restored, source_node_id="model", run_id="run-1", result=result,
+    )
+    assert not duplicate.changed
+    detached = detach_removed_model_output_edges(
+        restored.model_copy(update={"edges": []}, deep=True)
+    )
+    old = next(n for n in detached.nodes if n.id == first.node_id)
+    assert getattr(old.config, field) == value
+    assert old.config.generated_by_model_node_id is None
+    assert old.config.generated_from_run_id is None
+    recreated = materialize_model_output_definition(
+        detached, source_node_id="model", run_id="run-2", result=result,
+    )
+    assert recreated.node_id != first.node_id
+
+
+@pytest.mark.parametrize(
+    ("source_type", "result"),
+    [
+        ("llm", AigcTaskResult(kind="text", text=" \n ")),
+        ("llm", _result(("not-text", 0, "image/png", True))),
+        ("video_subtitle_extraction", _result(("video", 0, "video/mp4", True))),
+        ("video_subtitle_extraction", _result(("srt", 1, "application/x-subrip", True))),
+        ("video_subtitle_extraction", _result(
+            ("srt", 0, "application/x-subrip", False),
+            ("other", 1, "video/mp4", True),
+        )),
+    ],
+)
+def test_unusable_text_and_subtitle_do_not_materialize(source_type, result) -> None:
+    definition = _definition(source_type)
+    skipped = materialize_model_output_definition(
+        definition, source_node_id="model", run_id="run", result=result,
+    )
+    assert not skipped.changed
+    assert skipped.definition == definition
+    assert skipped.reason == "result_unavailable"
+
+
+def test_parser_text_is_never_adopted_and_provenance_remains_exclusive() -> None:
+    definition = _definition(
+        "llm",
+        extra_nodes=[
+            _node("parser", "json_parser", 900),
+            _node("parser-text", "text", 620, config={
+                "text": "parser content",
+                "generated_by_parser_node_id": "parser",
+                "generated_item_index": 0,
+                "generated_from_run_id": "parser-run",
+            }),
+        ],
+        edges=[{
+            "id": "parser-edge", "sourceNodeId": "parser",
+            "sourceHandle": "text:0", "targetNodeId": "parser-text",
+            "targetHandle": "text",
+        }],
+    )
+    created = materialize_model_output_definition(
+        definition, source_node_id="model", run_id="run",
+        result=AigcTaskResult(kind="text", text="model content"),
+    )
+    assert created.node_id != "parser-text"
+    assert definition.nodes[2] in created.definition.nodes
+    payload = created.definition.model_dump(mode="json", by_alias=True)
+    generated = next(n for n in payload["nodes"] if n["id"] == created.node_id)
+    generated["config"].update({
+        "generated_by_parser_node_id": "parser", "generated_item_index": 1,
+    })
+    with pytest.raises(ValidationError, match="mutually exclusive"):
+        AigcPipelineDefinitionV2.model_validate(payload)
+
+
+def test_helper_deduplicates_managed_edge_without_changing_its_id() -> None:
+    result = _result(("primary", 0, "image/png", True))
+    first = materialize_model_output_definition(
+        _definition(), source_node_id="model", run_id="run", result=result,
+    )
+    edge = first.definition.edges[0]
+    duplicate = edge.model_copy(update={"id": "duplicate"})
+    dirty = first.definition.model_copy(
+        update={"edges": [edge, duplicate]}, deep=True,
+    )
+    fixed = materialize_model_output_definition(
+        dirty, source_node_id="model", run_id="run", result=result,
+    )
+    assert fixed.changed
+    assert fixed.definition.edges == [edge]
+
+
+def test_image_rerun_clears_only_annotations_bound_to_replaced_asset() -> None:
+    first = materialize_model_output_definition(
+        _definition(), source_node_id="model", run_id="run-1",
+        result=_result(("first", 0, "image/png", True)),
+    )
+    payload = first.definition.model_dump(mode="json", by_alias=True)
+    generated = next(n for n in payload["nodes"] if n["id"] == first.node_id)
+    generated["config"].update({
+        "bbox": {
+            "type": "bbox", "x1": 100, "y1": 100, "x2": 500, "y2": 500,
+        },
+        "bbox_asset_id": "first",
+    })
+    configured = AigcPipelineDefinitionV2.model_validate(payload)
+    second = materialize_model_output_definition(
+        configured, source_node_id="model", run_id="run-2",
+        result=_result(("second", 0, "image/png", True)),
+    )
+    updated = next(n for n in second.definition.nodes if n.id == first.node_id)
+    assert updated.config.asset_id == "second"
+    assert updated.config.bbox is None
+    assert updated.config.bbox_asset_id is None

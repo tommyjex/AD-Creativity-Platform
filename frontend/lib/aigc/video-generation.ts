@@ -9,6 +9,7 @@ import type {
   AigcVideoGenerationMode
 } from "@/lib/aigc/types";
 import type { Asset } from "@/lib/api-types";
+import { effectiveValidationInput } from "@/lib/aigc/validation-inputs";
 import {
   SEEDANCE_ASPECT_RATIOS,
   SEEDANCE_CAPABILITIES,
@@ -93,7 +94,7 @@ export function validateVideoGenerationDefinition(
 ): AigcVideoValidationIssue[] {
   return definition.nodes.flatMap((node) =>
     node.type === "video_generation"
-      ? validateVideoGenerationNode(node, definition.edges)
+      ? validateVideoGenerationNode(node, definition)
       : []
   );
 }
@@ -109,26 +110,10 @@ export function validateVideoGenerationAssets(
   if (node?.type !== "video_generation") return [];
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
   const connected = (handle: string) =>
-    definition.edges
-      .filter(
-        (edge) =>
-          edge.targetNodeId === nodeId && edge.targetHandle === handle
-      )
-      .map((edge) =>
-        definition.nodes.find(
-          (candidate) => candidate.id === edge.sourceNodeId
-        )
-      )
-      .flatMap((source) =>
-        source &&
-        (source.type === "video" ||
-          source.type === "audio" ||
-          source.type === "image") &&
-        source.config.asset_id
-          ? [assetById.get(source.config.asset_id)]
-          : []
-      )
+    effectiveValidationInput(definition, node, handle).assetIds
+      .map((id) => assetById.get(id))
       .filter((asset): asset is Asset => Boolean(asset));
+  if (node.config.generation_mode !== "multimodal_reference") return [];
   const maximum = seedanceInputDurationLimit(node.config.model);
   const videoMinimum = seedanceVideoInputMinimum(
     node.config.model,
@@ -170,16 +155,21 @@ export function validateVideoGenerationAssets(
 
 function validateVideoGenerationNode(
   node: VideoGenerationNode,
-  edges: readonly AigcEdge[]
+  definition: Parameters<typeof validateVideoGenerationDefinition>[0]
 ): AigcVideoValidationIssue[] {
+  const { edges } = definition;
   const registration = AIGC_NODE_REGISTRY_BY_TYPE.get("video_generation");
   if (!registration) return [];
-  const counts = Object.fromEntries(
+  const wiredCounts = Object.fromEntries(
     registration.inputs.map((port) => [
       port.id,
       videoInputCount(edges, node.id, port.id)
     ])
   );
+  const counts = Object.fromEntries(registration.inputs.map((port) => [
+    port.id, isVideoPortActive(port, node.config.generation_mode)
+      ? effectiveValidationInput(definition, node, port.id).count : 0
+  ]));
   const issue = (
     code: AigcVideoValidationIssue["code"],
     message: string,
@@ -193,7 +183,7 @@ function validateVideoGenerationNode(
 
   for (const port of registration.inputs) {
     if (
-      counts[port.id] > 0 &&
+      wiredCounts[port.id] > 0 &&
       !isVideoPortActive(port, node.config.generation_mode)
     ) {
       return [
@@ -205,11 +195,12 @@ function validateVideoGenerationNode(
       ];
     }
     const limit = videoInputLimit(node, port);
-    if (counts[port.id] > limit) {
+    const count = Math.max(wiredCounts[port.id], counts[port.id]);
+    if (count > limit) {
       return [
         issue(
           "input_connection_limit_exceeded",
-          `${port.label}最多连接 ${limit} 个素材，当前为 ${counts[port.id]} 个`,
+          `${port.label}最多连接 ${limit} 个素材，当前为 ${count} 个`,
           port.id
         )
       ];
@@ -239,20 +230,20 @@ function validateVideoGenerationNode(
     node.config.generation_mode === "text_to_video" &&
     counts.prompt === 0
   ) {
-    return [issue("required_input_missing", "文生视频模式必须连接提示词")];
+    return [issue("required_input_missing", "文生视频模式必须填写或连接提示词")];
   }
   if (
     (node.config.generation_mode === "first_frame" ||
       node.config.generation_mode === "first_last_frame") &&
     counts.first_frame === 0
   ) {
-    return [issue("required_input_missing", "当前模式必须连接首帧图片")];
+    return [issue("required_input_missing", "当前模式必须选择或连接首帧图片")];
   }
   if (
     node.config.generation_mode === "first_last_frame" &&
     counts.last_frame === 0
   ) {
-    return [issue("required_input_missing", "首尾帧模式必须连接尾帧图片")];
+    return [issue("required_input_missing", "首尾帧模式必须选择或连接尾帧图片")];
   }
   if (node.config.generation_mode === "multimodal_reference") {
     const referenceCount =

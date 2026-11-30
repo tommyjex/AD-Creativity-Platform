@@ -2,6 +2,8 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.orm import Session, SessionTransactionOrigin, sessionmaker
 
 from backend.app.api.dependencies import (
     get_background_task_runner,
@@ -13,7 +15,7 @@ from backend.app.api.dependencies import (
     get_video_normalizer_service,
     get_workflow_service,
 )
-from backend.app.db import create_database_engine, init_database, make_session_factory
+from backend.app.db import create_database_engine, init_database
 from backend.app.main import create_app
 from backend.app.repositories import InMemoryRepository, MySQLRepository
 from backend.app.services.assets import AssetStorageService, DownloadedAsset
@@ -233,7 +235,39 @@ def mysql_session_factory(tmp_path):
     database_url = f"sqlite:///{tmp_path / 'test-ad-creativity.sqlite'}"
     engine = create_database_engine(database_url)
     init_database(engine)
-    return make_session_factory(engine)
+    writer_engine = engine.execution_options(sqlite_begin_immediate=True)
+    # SQLite omits FOR UPDATE. Reserve its write lock before an explicit repository
+    # transaction reads; read-only sessions must still allow nested asset lookups.
+    class SQLiteRepositorySession(Session):
+        def get_bind(self, *args, **kwargs):
+            bind = super().get_bind(*args, **kwargs)
+            transaction = self.get_transaction()
+            if transaction and transaction.origin is SessionTransactionOrigin.BEGIN:
+                return writer_engine
+            return bind
+
+    @event.listens_for(engine, "connect")
+    def disable_legacy_transactions(dbapi_connection, _connection_record):
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def begin_locked_transaction(connection):
+        connection.exec_driver_sql(
+            "BEGIN IMMEDIATE"
+            if connection.get_execution_options().get("sqlite_begin_immediate")
+            else "BEGIN"
+        )
+
+    engine.dispose()
+    try:
+        yield sessionmaker(
+            bind=engine,
+            class_=SQLiteRepositorySession,
+            autoflush=False,
+            expire_on_commit=False,
+        )
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture

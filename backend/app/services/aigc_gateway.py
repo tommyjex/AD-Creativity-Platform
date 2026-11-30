@@ -274,6 +274,8 @@ class AigcImageEditExecutionParams(SchemaModel):
 class AigcLayerDecompositionExecutionParams(SchemaModel):
     model: str = AIGC_DEFAULT_IMAGE_MODEL
     operation: Literal["layer_decomposition"]
+    # Old attempts froze the unified image config with this unused field.
+    generation_mode: Literal["basic"] = "basic"
     prompt: str = Field(default="", max_length=20000)
     size: ImageLayerDecompositionSize = ImageLayerDecompositionSize.AUTO
     format: ImageOutputFormat = ImageOutputFormat.PNG
@@ -1340,7 +1342,7 @@ class AigcModelGateway:
         task: AigcPipelineTaskAttempt,
     ) -> AigcTaskResult:
         params = AigcLayerDecompositionExecutionParams.model_validate(task.params)
-        if params.model != AIGC_SEEDREAM_PRO_MODEL:
+        if params.model not in {AIGC_SEEDREAM_PRO_MODEL, AIGC_SEEDREAM_55_MODEL}:
             raise ValueError("layer decomposition model is not enabled")
 
         source = self.repository.get_asset(params.source_asset_id)

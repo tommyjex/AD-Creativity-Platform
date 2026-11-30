@@ -95,11 +95,11 @@ def test_schema_capability_matrix(model: str, operation: str, mode: str) -> None
     # Independent expectation rather than asserting a helper against itself.
     supports_operation = (
         model == AIGC_DEFAULT_IMAGE_MODEL
-        or (model == AIGC_SEEDREAM_55_MODEL and operation in OPERATIONS[:2])
+        or (model == AIGC_SEEDREAM_55_MODEL and operation != "image_edit")
         or (model != AIGC_SEEDREAM_55_MODEL and operation != "layer_decomposition")
     )
     supported = supports_operation and (
-        mode == "basic" or model == AIGC_SEEDREAM_55_MODEL
+        mode == "basic" or (model == AIGC_SEEDREAM_55_MODEL and operation in OPERATIONS[:2])
     )
     assert seedream_model_supports_generation_mode(model, operation, mode) == supported
     if supported:

@@ -47,8 +47,14 @@ def generation_definition(
     image_count=0,
     downstream=False,
     image_format="jpeg",
+    auto_route=False,
+    local_reference=None,
 ):
     config = {"operation": operation, "model": model, "format": image_format}
+    if auto_route:
+        config["auto_route"] = True
+    if local_reference:
+        config["local_asset_ids"] = {"image": [local_reference]}
     if mode is not None:
         config["generation_mode"] = mode
     nodes = [
@@ -77,6 +83,46 @@ def generation_definition(
             ]
         )
     return v2_definition(nodes, edges)
+
+
+@pytest.mark.parametrize(
+    "wired,local_reference,expected",
+    [
+        (False, None, []),
+        (False, "local-reference", ["local-reference"]),
+        (True, "local-reference", ["reference-0"]),
+    ],
+)
+def test_auto_image_route_uses_effective_image_inputs(wired, local_reference, expected):
+    async def scenario():
+        repository = InMemoryRepository()
+        for asset_id in ["local-reference", "reference-0"]:
+            create_image_asset(repository, asset_id)
+        definition = generation_definition(
+            operation="image_to_image", auto_route=True,
+            image_count=int(wired), local_reference=local_reference,
+        )
+        pipeline = repository.create_aigc_pipeline(
+            AigcPipelineCreate(name="automatic image route", definition=definition)
+        )
+        gateway = FakeGateway()
+        runtime = AigcPipelineRuntime(repository, gateway)
+        try:
+            await runtime.submit_run(
+                pipeline.id,
+                AigcPipelineRunCreate(expected_revision=0, mode="full"),
+                idempotency_key="automatic-image-route",
+            )
+            await runtime.wait_until_idle()
+            return gateway.tasks[0]
+        finally:
+            await runtime.stop()
+
+    task = run_runtime_scenario(scenario)
+    assert task.type == (AigcTaskType.IMAGE_TO_IMAGE if expected else AigcTaskType.TEXT_TO_IMAGE)
+    assert task.params["operation"] == task.type.value
+    assert task.params.get("reference_asset_ids", []) == expected
+    assert "auto_route" not in task.params
 
 
 @pytest.mark.parametrize(
@@ -232,7 +278,8 @@ def test_generation_mode_invalidates_cached_downstream_only():
             cached = await runtime.submit_run(
                 pipeline.id,
                 AigcPipelineRunCreate(
-                    expected_revision=0, mode="from_node", start_node_id="consumer"
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
+                    mode="from_node", start_node_id="consumer",
                 ),
                 idempotency_key="cache-reuse",
             )
@@ -241,7 +288,7 @@ def test_generation_mode_invalidates_cached_downstream_only():
             pipeline = repository.update_aigc_pipeline(
                 pipeline.id,
                 AigcPipelineUpdate(
-                    expected_revision=0,
+                    expected_revision=repository.get_aigc_pipeline(pipeline.id).revision,
                     name=pipeline.name,
                     definition=generation_definition(mode="rgba", downstream=True),
                 ),

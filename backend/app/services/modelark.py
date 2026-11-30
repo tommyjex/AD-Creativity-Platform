@@ -457,7 +457,7 @@ class ProjectImageGenerationRequest(SchemaModel):
 
 class LayerDecompositionRequest(SchemaModel):
     project_id: str = Field(..., min_length=1)
-    model: Literal["doubao-seedream-5-0-pro-260628"] = SEEDREAM_5_PRO_MODEL
+    model: Literal["doubao-seedream-5-0-pro-260628", "doubao-seedream-5-5-261028"] = SEEDREAM_5_PRO_MODEL
     image_url: str = Field(..., min_length=1)
     canvas_width: int = Field(..., gt=0)
     canvas_height: int = Field(..., gt=0)
@@ -1763,10 +1763,23 @@ class BytePlusModelArkAdapter:
             "extra_body": {"layer_decomposition": True},
         }
         try:
-            response = await asyncio.to_thread(
-                self.client.images.generate,
-                **kwargs,
-            )
+            if request.model == AIGC_SEEDREAM_55_MODEL:
+                from byteplussdkarkruntime.types.images import ImagesResponse
+
+                kwargs.pop("extra_body")
+                if request.prompt is None:
+                    kwargs.pop("prompt")
+                # The canvas supports 16 editable layers, plus one base image.
+                kwargs["layer_decomposition"] = True
+                kwargs["layer_decomposition_options"] = {"max_images": 17}
+                response = await asyncio.to_thread(
+                    self.client.post,
+                    "/images/generations",
+                    cast_to=ImagesResponse,
+                    body=kwargs,
+                )
+            else:
+                response = await asyncio.to_thread(self.client.images.generate, **kwargs)
             return self._parse_layer_decomposition_response(response)
         except ModelArkProviderError as exc:
             raise

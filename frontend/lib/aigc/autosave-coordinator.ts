@@ -70,6 +70,7 @@ export interface AutosaveRebaseOptions<T> {
     local: Readonly<T>,
     server: Readonly<T>
   ) => T;
+  onRebase?: (result: AutosaveRebaseResult<T>) => void;
 }
 
 export interface AutosaveRebaseResult<T> {
@@ -300,6 +301,14 @@ export class AutosaveCoordinator<T> {
     this.latestSnapshot = dirty
       ? { id: this.nextSnapshotId++, value: rebasedValue }
       : serverSnapshot;
+    const result: AutosaveRebaseResult<T> = {
+      applied: true,
+      dirty,
+      revision: options.revision,
+      snapshot: this.latestSnapshot.value
+    };
+    // Install the merged graph before listeners can acknowledge this revision.
+    options.onRebase?.(result);
     this.setState({
       status: dirty ? "pending" : "saved",
       revision: options.revision,
@@ -322,12 +331,7 @@ export class AutosaveCoordinator<T> {
       }
     }
 
-    return {
-      applied: true,
-      dirty,
-      revision: options.revision,
-      snapshot: this.latestSnapshot.value
-    };
+    return result;
   }
 
   notifyOnline(): void {

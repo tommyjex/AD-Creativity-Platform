@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { NodeProps } from "@xyflow/react";
 import type { CSSProperties } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AigcFlowNodeCard,
@@ -185,6 +185,7 @@ function runDetail(
 }
 
 describe("AIGC v2 modality node card", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
     apiMocks.getAsset.mockResolvedValue({
       id: "asset-image",
@@ -1023,4 +1024,67 @@ describe("AIGC v2 modality node card", () => {
     expect(screen.getByText(longText)).toHaveClass("break-words");
     expect(screen.getByText("只读上游内容")).toBeInTheDocument();
   });
+
+  it.each(["text", "subtitle"] as const)(
+    "shows a new managed %s output immediately and clears it when history is selected",
+    async (type) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+        ok: true,
+        text: async () => "1\n00:00:01,000 --> 00:00:02,500\nCaption line one\nCaption line two"
+      }));
+      const model: AigcV2Node = type === "text" ? {
+        id: "model", type: "llm",
+        position: { x: 0, y: 0 }, size: { width: 240, height: 160 },
+        config: { model: "doubao-seed-evolving", system_prompt: "", temperature: 0.7 }
+      } : {
+        id: "model", type: "video_subtitle_extraction",
+        position: { x: 0, y: 0 }, size: { width: 240, height: 160 },
+        config: { mode: "Subtitle" }
+      };
+      const node = {
+        id: "managed-output", type,
+        position: { x: 320, y: 0 }, size: { width: 240, height: 160 },
+        config: {
+          title: "Output",
+          ...(type === "text" ? { text: "saved stale text", bbox_references: [] } : { asset_id: "saved-stale-srt" }),
+          generated_by_model_node_id: model.id,
+          generated_output_handle: type,
+          generated_from_run_id: "run-1"
+        }
+      } as AigcV2Node;
+      const definition: AigcPipelineDefinitionV2 = {
+        schemaVersion: 2, nodes: [model, node],
+        edges: [{ id: "managed", sourceNodeId: model.id, sourceHandle: type, targetNodeId: node.id, targetHandle: type }],
+        viewport: { x: 0, y: 0, zoom: 1 }
+      };
+      const snapshot = { ...definition, nodes: [model], edges: [] };
+      const detail = runDetail(snapshot, model.id, {
+        kind: type === "text" ? "text" : "assets",
+        text: type === "text" ? "current generated text" : null,
+        text_digest: null,
+        assets: type === "subtitle" ? [{
+          asset_id: "current-srt", ordinal: 0, available: true,
+          mime_type: "application/x-subrip", download_url: "/api/assets/current-srt/content"
+        }] : []
+      });
+      const view = renderNode(node, definition, detail);
+      expect(screen.queryByTestId("aigc-node-title-row")).toBeNull();
+      if (type === "text") {
+        expect(screen.getByText("current generated text")).toBeInTheDocument();
+        expect(screen.queryByText("saved stale text")).not.toBeInTheDocument();
+      } else {
+        expect(await screen.findByText("Caption line one Caption line two")).toHaveClass("whitespace-pre-wrap");
+        expect(screen.getByText("00:00:01,000 --> 00:00:02,500")).toBeInTheDocument();
+        expect(screen.getByLabelText("字幕输入，已达到 1 个连接上限")).toBeInTheDocument();
+        expect(screen.getByLabelText("字幕输出")).toBeInTheDocument();
+        expect(screen.getByRole("link", { name: "下载字幕：Output" })).toBeInTheDocument();
+      }
+      const history = structuredClone(detail);
+      history.run.id = "history-before-output";
+      view.rerenderRun(history);
+      expect(screen.queryByText("current generated text")).not.toBeInTheDocument();
+      expect(screen.queryByText("Caption line one Caption line two")).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "下载字幕：Output" })).not.toBeInTheDocument();
+    }
+  );
 });

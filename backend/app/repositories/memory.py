@@ -36,6 +36,7 @@ from backend.app.schemas import (
     AssetType,
     AudioInputNode,
     AudioNode,
+    SubtitleNode,
     CanvasLayout,
     CanvasNode,
     CharacterCard,
@@ -93,10 +94,13 @@ from .aigc_json_parser import (
     detach_removed_json_parser_edges,
     materialize_json_parser_definition,
 )
+from .aigc_asset_references import local_model_asset_references
 from .aigc_model_output import (
+    MANAGED_OUTPUT_NODES,
     ModelOutputMaterialization,
     detach_removed_model_output_edges,
     materialize_model_output_definition,
+    model_output_run_guard,
 )
 from .base import (
     ActiveRunConflictError,
@@ -587,6 +591,45 @@ class InMemoryRepository(MemorySubtitleWorkspaceRepository):
                 or self._aigc_pipeline_deleted_at.get(pipeline_id) is not None
             ):
                 raise NotFoundError(f"AIGC pipeline not found: {pipeline_id}")
+            run = self._aigc_runs.get(run_id)
+            protected_run_ids = {
+                node.config.generated_from_run_id
+                for node in pipeline.definition.nodes
+                if isinstance(node, MANAGED_OUTPUT_NODES)
+                and node.config.generated_by_model_node_id == source_node_id
+            }
+            latest_success = max(
+                (
+                    item.run_number
+                    for item in self._aigc_runs.values()
+                    if item.pipeline_id == pipeline_id
+                    and (
+                        item.id in protected_run_ids
+                        or (
+                            (
+                                node := self._aigc_run_nodes.get((item.id, source_node_id))
+                            ) is not None
+                            and node.status in {
+                                AigcRunNodeStatus.SUCCEEDED, AigcRunNodeStatus.REUSED,
+                            }
+                            and not item.cancellation_requested
+                            and item.status != AigcPipelineRunStatus.CANCELED
+                        )
+                    )
+                ),
+                default=0,
+            )
+            reason = model_output_run_guard(
+                pipeline.definition,
+                pipeline_id=pipeline_id,
+                source_node_id=source_node_id,
+                run=run,
+                run_node=self._aigc_run_nodes.get((run_id, source_node_id)),
+                result=result,
+                latest_success_run_number=latest_success,
+            )
+            if reason is not None:
+                return ModelOutputMaterialization(pipeline.definition, False, reason)
             materialization = materialize_model_output_definition(
                 pipeline.definition,
                 source_node_id=source_node_id,
@@ -3126,6 +3169,7 @@ class InMemoryRepository(MemorySubtitleWorkspaceRepository):
             ImageNode: "image",
             VideoNode: "video",
             AudioNode: "audio",
+            SubtitleNode: "subtitle",
         }
         references = [
             AigcPipelineAssetReference(
@@ -3151,6 +3195,7 @@ class InMemoryRepository(MemorySubtitleWorkspaceRepository):
             if isinstance(element, MultiTrackSubtitleElement)
             and element.asset_id is not None
         )
+        references.extend(local_model_asset_references(pipeline))
         for reference in references:
             if reference.asset_id not in self._assets:
                 raise NotFoundError(f"asset not found: {reference.asset_id}")

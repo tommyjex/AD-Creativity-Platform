@@ -30,7 +30,8 @@ export function AigcMediaAssetDialog({
   kind,
   label,
   getCompatibility,
-  onSelect
+  onSelect,
+  compact = false
 }: {
   assets: Asset[];
   currentAssetId: string | null;
@@ -39,6 +40,7 @@ export function AigcMediaAssetDialog({
   label: string;
   getCompatibility?: (asset: Asset) => MediaCompatibility;
   onSelect: (assetId: string) => void;
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -84,16 +86,17 @@ export function AigcMediaAssetDialog({
   return (
     <>
       <Button
-        className="mt-1.5 w-full justify-start"
+        aria-label={compact ? `从资产库选择${label}` : undefined}
+        className={compact ? "h-8 gap-1.5 border-white/10 px-2 text-xs" : "mt-1.5 w-full justify-start"}
         disabled={isLoading}
         onClick={() => changeOpen(true)}
         type="button"
         variant="outline"
       >
         <Search className="h-4 w-4" />
-        {isLoading ? "正在加载资产..." : `从资产库选择${label}`}
+        {isLoading ? compact ? "加载中…" : "正在加载资产..." : compact ? "资产库" : `从资产库选择${label}`}
       </Button>
-      <div
+      {!compact ? <div
         className={cn(
           "mt-2 rounded-md border px-3 py-2 text-xs",
           currentAsset
@@ -117,7 +120,7 @@ export function AigcMediaAssetDialog({
         ) : (
           <p>尚未选择{label}</p>
         )}
-      </div>
+      </div> : null}
       <Dialog onOpenChange={changeOpen} open={open}>
         <DialogContent className="grid h-[min(82dvh,760px)] w-[min(94vw,1100px)] max-w-[1100px] grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden p-0">
           <DialogHeader className="border-b border-border px-6 py-5 pr-16">

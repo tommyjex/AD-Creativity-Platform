@@ -47,6 +47,7 @@ export const AIGC_V2_NODE_TYPES = [
   "image",
   "video",
   "audio",
+  "subtitle",
   "llm",
   "text_to_image",
   "image_to_image",
@@ -65,17 +66,20 @@ export type AigcV2NodeType = (typeof AIGC_V2_NODE_TYPES)[number];
 export type AigcNodeCategory = "input" | "model" | "control" | "output";
 export type AigcV2NodeCategory = "modality" | "model" | "control";
 export const AIGC_MODEL_OUTPUT_MATERIALIZATION = {
+  llm: { nodeType: "text", outputHandle: "text" },
   text_to_image: { nodeType: "image", outputHandle: "image" },
   image_to_image: { nodeType: "image", outputHandle: "image" },
   video_generation: { nodeType: "video", outputHandle: "video" },
   video_enhancement: { nodeType: "video", outputHandle: "video" },
-  video_face_blur: { nodeType: "video", outputHandle: "video" }
+  video_face_blur: { nodeType: "video", outputHandle: "video" },
+  video_subtitle_extraction: { nodeType: "subtitle", outputHandle: "subtitle" }
 } as const satisfies Partial<
   Record<
     AigcV2NodeType,
-    { nodeType: "image" | "video"; outputHandle: "image" | "video" }
+    { nodeType: "text" | "image" | "video" | "subtitle"; outputHandle: "text" | "image" | "video" | "subtitle" }
   >
 >;
+export const AIGC_MODEL_PRIMARY_OUTPUTS = AIGC_MODEL_OUTPUT_MATERIALIZATION;
 export type AigcPortType =
   | "text"
   | "image_asset"
@@ -345,6 +349,8 @@ export interface TextConfig extends TextInputConfig {
   generated_by_parser_node_id?: string | null;
   generated_item_index?: number | null;
   generated_from_run_id?: string | null;
+  generated_by_model_node_id?: string | null;
+  generated_output_handle?: "text" | null;
 }
 
 export interface ImageConfig extends ImageInputConfig {
@@ -369,7 +375,24 @@ export interface AudioConfig extends AudioInputConfig {
   title: string | null;
 }
 
-export interface LlmConfig {
+export interface SubtitleConfig extends VideoInputConfig {
+  title: string | null;
+  generated_by_model_node_id?: string | null;
+  generated_output_handle?: "subtitle" | null;
+  generated_from_run_id?: string | null;
+}
+
+// Per-port valid wires override local values, never concatenate them.
+export interface ModelLocalAssetConfig<TPort extends string = "video"> {
+  local_asset_ids?: Partial<Record<TPort, string[]>>;
+}
+
+export interface ModelLocalPromptConfig<TPort extends string>
+  extends ModelLocalAssetConfig<TPort> {
+  local_prompt?: string | null;
+}
+
+export interface LlmConfig extends ModelLocalPromptConfig<"image"> {
   model: string;
   system_prompt: string;
   temperature: number;
@@ -379,7 +402,13 @@ export interface JsonParserConfig {
   json_path: string;
 }
 
-export interface ImageModelConfig {
+export type ImagePromptPart =
+  | { type: "text"; text: string }
+  | { type: "reference"; key: string; name: string };
+
+export interface ImageModelConfig extends ModelLocalPromptConfig<"image" | "edit_image"> {
+  local_image_slots?: string[];
+  local_prompt_parts?: ImagePromptPart[];
   model: SeedreamModel;
   aspect_ratio: AigcImageAspectRatio;
   size: AigcImageSize;
@@ -389,6 +418,7 @@ export interface ImageModelConfig {
 
 export interface ImageToImageConfig extends Omit<ImageModelConfig, "size"> {
   operation?: AigcImageOperation;
+  auto_route?: boolean;
   size: AigcImageToImageSize;
 }
 
@@ -460,7 +490,9 @@ export interface LayerCanvasConfig {
 
 export type LayerCompositeConfig = Record<string, never>;
 
-export interface VideoGenerationConfig {
+export interface VideoGenerationConfig extends ModelLocalPromptConfig<
+  "first_frame" | "last_frame" | "reference_images" | "reference_videos" | "reference_audios"
+> {
   model: SeedanceModel;
   generation_mode: AigcVideoGenerationMode;
   task_type?: SeedanceTaskType;
@@ -514,18 +546,18 @@ type VideoEnhancementVersionConfig =
       bitrate: null;
     };
 
-export type VideoEnhancementConfig = {
+export type VideoEnhancementConfig = ModelLocalAssetConfig & {
   enhance_style: AigcVideoEnhancementStyle;
   fps: number | null;
 } & VideoEnhancementResolutionConfig &
   VideoEnhancementVersionConfig;
 
-export interface VideoFaceBlurConfig {
+export interface VideoFaceBlurConfig extends ModelLocalAssetConfig {
   mask_mode: AigcVideoFaceBlurMaskMode;
   mask_strength: AigcVideoFaceBlurMaskStrength;
 }
 
-export interface VideoSubtitleExtractionConfig {
+export interface VideoSubtitleExtractionConfig extends ModelLocalAssetConfig {
   mode: "Subtitle";
 }
 
@@ -713,6 +745,7 @@ export type AigcV2Node =
   | AigcNodeBase<"image", ImageConfig>
   | AigcNodeBase<"video", VideoConfig>
   | AigcNodeBase<"audio", AudioConfig>
+  | AigcNodeBase<"subtitle", SubtitleConfig>
   | AigcNodeBase<"multi_track_edit", MultiTrackEditConfig>
   | AigcNodeBase<"json_parser", JsonParserConfig>
   | AigcModelOrControlNode;

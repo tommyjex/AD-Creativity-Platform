@@ -91,7 +91,7 @@ function renderConfig(node = imageNode()) {
 }
 
 describe("统一图片生成 UI", () => {
-  it("新增入口唯一，旧新增调用也创建显式文生图默认配置", () => {
+  it("新增入口唯一，旧新增调用也创建自动生图配置", () => {
     expect(AIGC_EDITOR_NODE_REGISTRY.filter((item) => item.label === "图片生成")).toHaveLength(1);
     const onAdd = vi.fn();
     render(<AigcCanvasNodePicker onAdd={onAdd} onClose={vi.fn()} position={{ left: 0, top: 0 }} />);
@@ -102,7 +102,7 @@ describe("统一图片生成 UI", () => {
     store.getState().addNode("text_to_image");
     expect(store.getState().definition.nodes[0]).toMatchObject({
       type: "image_to_image",
-      config: { operation: "text_to_image", generation_mode: "basic", model: SEEDREAM_55_MODEL, aspect_ratio: "1:1", size: "2K", format: "png" }
+      config: { auto_route: true, operation: "image_to_image", generation_mode: "basic", model: SEEDREAM_55_MODEL, aspect_ratio: "1:1", size: "2K", format: "png" }
     });
   });
 
@@ -118,16 +118,17 @@ describe("统一图片生成 UI", () => {
 
   it("5.0 禁用 RGBA；5.5 RGBA 固定 PNG，切回基础保留 PNG", () => {
     const store = renderConfig(imageNode({ format: "jpeg" }));
-    expect(within(screen.getByRole("group", { name: "操作模式" })).getAllByRole("button")).toHaveLength(4);
-    expect(screen.getByRole("button", { name: "RGBA 生图" })).toBeDisabled();
-    expect(screen.getByText("RGBA 生图需要 Seedream 5.5")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "操作模式" })).getAllByRole("button")).toHaveLength(2);
+    const settings = within(screen.getByTestId("aigc-image-settings"));
+    expect(screen.queryByText("更多设置")).toBeNull();
+    expect(settings.getByRole("option", { name: "RGBA 生图" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("模型"), { target: { value: SEEDREAM_55_MODEL } });
-    fireEvent.click(screen.getByRole("button", { name: "RGBA 生图" }));
+    fireEvent.change(settings.getByLabelText("生图类型"), { target: { value: "rgba" } });
     expect(screen.getByLabelText("输出格式")).toBeDisabled();
     expect(screen.getByRole("option", { name: "PNG（RGBA 模式固定）" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "JPEG" })).toBeNull();
     expect(store.getState().definition.nodes.find((node) => node.id === "generation")?.config).toMatchObject({ generation_mode: "rgba", format: "png" });
-    fireEvent.click(screen.getByRole("button", { name: "基础生图" }));
+    fireEvent.change(settings.getByLabelText("生图类型"), { target: { value: "basic" } });
     expect(screen.getByLabelText("输出格式")).not.toBeDisabled();
     expect(screen.getByLabelText("输出格式")).toHaveValue("png");
   });
@@ -136,42 +137,51 @@ describe("统一图片生成 UI", () => {
     const store = renderConfig(imageNode({ model: SEEDREAM_55_MODEL, generation_mode: "rgba" }));
     const before = structuredClone(store.getState().definition);
     fireEvent.change(screen.getByLabelText("模型"), { target: { value: model } });
-    expect(screen.getByText(/生图模式已恢复基础生图/)).toHaveTextContent("未触发生成");
+    expect(screen.getByText("已恢复基础生图。")).toBeInTheDocument();
     expect(store.getState().definition.edges).toEqual(before.edges);
     expect(store.getState().definition.nodes[0]).toEqual(before.nodes[0]);
     expect(store.getState().definition.nodes[2].config).toMatchObject({ model, generation_mode: "basic", format: "png" });
   });
 
-  it.each(["图片编辑", "图层拆分"])("切换 %s 适配模型，保留连线且不隐藏不兼容错误", (operationLabel) => {
+  it("切换图层拆分默认使用 5.5、恢复基础模式并保留连线", () => {
     const store = renderConfig(imageNode({ model: SEEDREAM_55_MODEL, generation_mode: "rgba" }));
     const edges = structuredClone(store.getState().definition.edges);
-    fireEvent.click(screen.getByRole("button", { name: operationLabel }));
-    expect(screen.getByText(/当前模型不支持该操作/)).toHaveTextContent("Seedream 5.0 Pro");
-    expect(screen.queryByRole("group", { name: "生图模式" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "图层拆分" }));
+    expect(screen.getByText("已恢复基础生图。")).toBeInTheDocument();
+    expect(screen.getByLabelText("模型")).toHaveValue(SEEDREAM_55_MODEL);
+    expect(screen.queryByLabelText("生图类型")).toBeNull();
+    expect(screen.queryByLabelText("输出格式")).toBeNull();
     expect(store.getState().definition.edges).toEqual(edges);
-    expect(store.getState().definition.nodes[2].config).toMatchObject({ model: SEEDREAM_PRO_MODEL, generation_mode: "basic" });
-    if (operationLabel === "图片编辑") expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(store.getState().definition.nodes[2].config).toMatchObject({ model: SEEDREAM_55_MODEL, generation_mode: "basic" });
+    fireEvent.change(screen.getByLabelText("模型"), { target: { value: SEEDREAM_PRO_MODEL } });
+    expect(store.getState().definition.nodes[2].config).toMatchObject({ model: SEEDREAM_PRO_MODEL });
   });
 
-  it("图生图切文生图保留参考图并显示可定位错误，不自动改变操作", () => {
+  it("统一生成模式保留连线，断开参考图后自动切换", () => {
     const store = renderConfig(imageNode({ operation: "image_to_image" }));
-    fireEvent.click(screen.getByRole("button", { name: "文生图" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/不适用/);
+    fireEvent.click(screen.getByRole("button", { name: "生成图片" }));
+    expect(screen.getByTestId("aigc-image-route")).toHaveTextContent("自动 · 图生图");
     const state = store.getState();
     expect(state.definition.edges).toHaveLength(2);
     expect(getAigcConnectionValidationError({
       source: "reference", sourceHandle: "image", target: "generation", targetHandle: "image"
-    }, state.definition.nodes, [])).toBe("input_not_allowed_for_mode");
+    }, state.definition.nodes, [])).toBeNull();
     act(() => state.removeEdge("image-edge"));
-    expect(screen.getByRole("button", { name: "文生图" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("aigc-image-route")).toHaveTextContent("自动 · 文生图");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("RGBA 自定义尺寸复用官方映射，保存恢复不丢模式或格式", () => {
     const store = renderConfig(imageNode({ model: SEEDREAM_55_MODEL, generation_mode: "rgba", aspect_ratio: "16:9", size: "1.5K" }));
+    expect(screen.getByLabelText("分辨率")).toHaveValue("1.5K");
     fireEvent.click(screen.getByRole("button", { name: "自定义像素" }));
     expect(screen.getByLabelText("宽度")).toHaveValue(2048);
     expect(screen.getByLabelText("高度")).toHaveValue(1152);
+    expect(screen.queryByLabelText("画幅比例")).toBeNull();
+    expect(screen.queryByLabelText("分辨率")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "分辨率档位" }));
+    expect(screen.getByLabelText("分辨率")).toHaveValue("1.5K");
+    fireEvent.click(screen.getByRole("button", { name: "自定义像素" }));
     fireEvent.change(screen.getByLabelText("宽度"), { target: { value: "1920" } });
     const restored = makeStore(JSON.parse(JSON.stringify(store.getState().definition)));
     expect(restored.getState().definition.nodes[2].config).toMatchObject({ size: "1920x1152", generation_mode: "rgba", format: "png" });

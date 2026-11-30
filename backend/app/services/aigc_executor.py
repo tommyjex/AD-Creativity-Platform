@@ -14,7 +14,7 @@ from uuid import uuid4
 from backend.app.core.logging import log_event
 from backend.app.repositories import NotFoundError, Repository
 from backend.app.schemas import (
-    AIGC_MODEL_OUTPUT_MATERIALIZATION,
+    AIGC_MODEL_PRIMARY_OUTPUTS,
     AigcAssetDirection,
     AigcEdge,
     AigcEditedLayer,
@@ -42,6 +42,7 @@ from backend.app.schemas import (
     AigcVideoGenerationMode,
     AssetType,
     AudioNode,
+    SubtitleNode,
     ImageNode,
     ImageToImageNode,
     JsonParserNode,
@@ -82,6 +83,7 @@ from backend.app.services.aigc_dag import (
     aigc_run_projection_node_ids,
     build_aigc_execution_plan,
     canonical_aigc_input_hash,
+    effective_model_local_inputs,
     validate_aigc_dag,
 )
 from backend.app.services.aigc_gateway import (
@@ -192,7 +194,7 @@ STATIC_TASK_TYPES = {
 }
 EXECUTABLE_NODE_TYPES = set(STATIC_TASK_TYPES) | {"image_to_image"}
 HASHABLE_NODE_TYPES = set(EXECUTABLE_NODE_TYPES)
-MODALITY_NODE_TYPES = (TextNode, ImageNode, VideoNode, AudioNode)
+MODALITY_NODE_TYPES = (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode)
 MODALITY_ASSET_TYPES = {
     AigcNodeType.IMAGE: {
         AssetType.UPLOADED_IMAGE,
@@ -204,6 +206,7 @@ MODALITY_ASSET_TYPES = {
         AssetType.FINAL_VIDEO,
     },
     AigcNodeType.AUDIO: {AssetType.UPLOADED_AUDIO},
+    AigcNodeType.SUBTITLE: {AssetType.SUBTITLE},
 }
 ORDERED_MULTI_INPUT_HANDLES = {
     "image_to_image": {"image"},
@@ -228,11 +231,14 @@ MULTI_TRACK_ASSET_TYPES = {
     "subtitle": {AssetType.SUBTITLE},
 }
 MATERIALIZABLE_TASK_TYPES = {
+    AigcTaskType.LLM,
     AigcTaskType.TEXT_TO_IMAGE,
     AigcTaskType.IMAGE_TO_IMAGE,
+    AigcTaskType.LAYER_DECOMPOSITION,
     AigcTaskType.VIDEO_GENERATION,
     AigcTaskType.VIDEO_ENHANCEMENT,
     AigcTaskType.VIDEO_FACE_BLUR,
+    AigcTaskType.VIDEO_SUBTITLE_EXTRACTION,
 }
 
 
@@ -627,7 +633,7 @@ class AigcPipelineRuntime:
             if (
                 run_node.status != AigcRunNodeStatus.REUSED
                 or source is None
-                or source.type not in AIGC_MODEL_OUTPUT_MATERIALIZATION
+                or source.type not in AIGC_MODEL_PRIMARY_OUTPUTS
             ):
                 continue
             self._materialize_model_output(
@@ -840,6 +846,7 @@ class AigcPipelineRuntime:
                     )
                 )
                 target_ordinals[edge.target_handle] += 1
+            upstream.extend(self._local_input_digests(node, incoming[node_id]))
             config = self._hashable_node_config(node)
             model = str(config.get("model", ""))
             executor_version = _executor_version(node)
@@ -859,6 +866,7 @@ class AigcPipelineRuntime:
             node.id: node.config.model_dump(mode="json")
             for node in definition.nodes
             if isinstance(node, MODALITY_NODE_TYPES)
+            or hasattr(node.config, "local_asset_ids")
         }
 
     def _run_nodes(
@@ -912,7 +920,7 @@ class AigcPipelineRuntime:
 
     def _local_modality_result(
         self,
-        node: TextNode | ImageNode | VideoNode | AudioNode,
+        node: TextNode | ImageNode | VideoNode | AudioNode | SubtitleNode,
     ) -> AigcTaskResult:
         if isinstance(node, TextNode):
             if (
@@ -1028,7 +1036,7 @@ class AigcPipelineRuntime:
                         run_node_by_id,
                         all_edges=detail.run.definition_snapshot.edges,
                     )
-                    task_type = _task_type(node)
+                    task_type = _task_type(node, params)
                 self.repository.update_aigc_run_node(
                     run_id,
                     node_id,
@@ -1295,12 +1303,36 @@ class AigcPipelineRuntime:
                 asset_ids_by_handle[edge.target_handle].append(str(value))
             else:
                 values[edge.target_handle] = value
+        for handle, value in effective_model_local_inputs(node, edges).items():
+            if handle == "prompt":
+                values[handle] = value
+                continue
+            for asset_id in value:
+                kind = (
+                    "video" if handle in {"video", "reference_videos"}
+                    else "audio" if handle == "reference_audios"
+                    else "image"
+                )
+                self._require_multi_track_asset(asset_id, kind=kind)
+            if handle in ORDERED_MULTI_INPUT_HANDLES.get(node.type.value, set()):
+                asset_ids_by_handle[handle] = value
+            else:
+                values[handle] = value[0]
         params = _normalized_node_config(node)
+        params.pop("local_prompt", None)
+        params.pop("local_asset_ids", None)
+        params.pop("local_image_slots", None)
+        params.pop("local_prompt_parts", None)
+        params.pop("auto_route", None)
         if isinstance(node, ImageToImageNode):
             operation = node.config.operation
+            references = asset_ids_by_handle["image"]
+            if node.config.auto_route and not references:
+                operation = "text_to_image"
+            params["operation"] = operation
             params["prompt"] = str(values.get("prompt") or "")
             if operation == "image_to_image":
-                params["reference_asset_ids"] = asset_ids_by_handle["image"]
+                params["reference_asset_ids"] = references
             elif operation == "image_edit":
                 if "edit_image" in values:
                     params["edit_image_asset_id"] = str(values["edit_image"])
@@ -1310,6 +1342,7 @@ class AigcPipelineRuntime:
                     )
                     params["edit_layer"] = edit_layer.model_dump(mode="json")
             elif operation == "layer_decomposition":
+                params.pop("generation_mode", None)
                 params["source_asset_id"] = asset_ids_by_handle["image"][0]
             _validate_resolved_image_params(params)
         elif isinstance(node, LayerCanvasNode):
@@ -1417,7 +1450,7 @@ class AigcPipelineRuntime:
                     if edge.target_handle == "prompt"
                     else source.config.text
                 )
-            elif isinstance(source, (ImageNode, VideoNode, AudioNode)) and not (
+            elif isinstance(source, (ImageNode, VideoNode, AudioNode, SubtitleNode)) and not (
                 _node_has_upstream(source.id, graph_edges)
             ):
                 digest = self._asset_digest(source.config.asset_id or "")
@@ -1444,6 +1477,7 @@ class AigcPipelineRuntime:
                 )
             )
             target_ordinals[edge.target_handle] += 1
+        upstream.extend(self._local_input_digests(node, edges))
         config = self._hashable_node_config(node)
         if (
             isinstance(node, VideoGenerationNode)
@@ -1461,6 +1495,10 @@ class AigcPipelineRuntime:
 
     def _hashable_node_config(self, node: AigcV2Node) -> dict[str, object]:
         config = _normalized_node_config(node)
+        config.pop("local_prompt", None)
+        config.pop("local_asset_ids", None)
+        config.pop("local_image_slots", None)
+        config.pop("local_prompt_parts", None)
         if node.type in {AigcNodeType.TEXT_TO_IMAGE, AigcNodeType.IMAGE_TO_IMAGE}:
             # Missing mode and explicit basic are equivalent; RGBA stays distinct.
             if config.get("generation_mode") == "basic":
@@ -1486,6 +1524,33 @@ class AigcPipelineRuntime:
                 )
         config["_subtitle_digests"] = subtitle_digests
         return config
+
+    def _local_input_digests(self, node, edges) -> list[AigcUpstreamDigest]:
+        upstream = []
+        for handle, value in effective_model_local_inputs(node, edges).items():
+            values = [value] if handle == "prompt" else value
+            for ordinal, item in enumerate(values):
+                try:
+                    digest = (
+                        _sha256(item) if handle == "prompt"
+                        else self._asset_digest(item)
+                    )
+                except NotFoundError:
+                    digest = f"unavailable:{item}"
+                upstream.append(
+                    AigcUpstreamDigest(
+                        target_handle=handle,
+                        source_node_id=node.id,
+                        source_handle=f"local:{handle}",
+                        digest=digest,
+                        ordinal=(
+                            ordinal if handle in ORDERED_MULTI_INPUT_HANDLES.get(
+                                node.type.value, set()
+                            ) else None
+                        ),
+                    )
+                )
+        return upstream
 
     def _resolve_multi_track_params(
         self,
@@ -2489,7 +2554,9 @@ def _normalized_node_config(node: AigcV2Node) -> dict[str, object]:
     )
     if node.type in {AigcNodeType.TEXT_TO_IMAGE, AigcNodeType.IMAGE_TO_IMAGE}:
         config = normalize_aigc_image_generation_config(config, node.type.value)
-        if config["model"] == AIGC_SEEDREAM_55_MODEL:
+        if config["model"] == AIGC_SEEDREAM_55_MODEL and config["operation"] in {
+            "text_to_image", "image_to_image"
+        }:
             config["background"] = (
                 "transparent" if config["generation_mode"] == "rgba" else "opaque"
             )
@@ -2502,14 +2569,16 @@ def _normalized_node_config(node: AigcV2Node) -> dict[str, object]:
     return config
 
 
-def _task_type(node: AigcV2Node) -> AigcTaskType:
+def _task_type(
+    node: AigcV2Node, params: dict[str, object] | None = None
+) -> AigcTaskType:
     if isinstance(node, ImageToImageNode):
         return {
             "text_to_image": AigcTaskType.TEXT_TO_IMAGE,
             "image_to_image": AigcTaskType.IMAGE_TO_IMAGE,
             "image_edit": AigcTaskType.IMAGE_EDIT,
             "layer_decomposition": AigcTaskType.LAYER_DECOMPOSITION,
-        }[node.config.operation]
+        }[str(params["operation"]) if params is not None else node.config.operation]
     return STATIC_TASK_TYPES[node.type.value]
 
 

@@ -67,6 +67,7 @@ from backend.app.schemas import (
     AssetType,
     AudioInputNode,
     AudioNode,
+    SubtitleNode,
     CanvasLayout,
     CanvasNode,
     CharacterCard,
@@ -125,10 +126,13 @@ from .aigc_json_parser import (
     detach_removed_json_parser_edges,
     materialize_json_parser_definition,
 )
+from .aigc_asset_references import local_model_asset_references
 from .aigc_model_output import (
+    MANAGED_OUTPUT_NODES,
     ModelOutputMaterialization,
     detach_removed_model_output_edges,
     materialize_model_output_definition,
+    model_output_run_guard,
 )
 from .base import (
     ActiveRunConflictError,
@@ -677,6 +681,53 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
             if pipeline is None:
                 raise NotFoundError(f"AIGC pipeline not found: {pipeline_id}")
             current = self._aigc_pipeline_from_orm(pipeline)
+            run = session.scalar(
+                select(AigcPipelineRunORM)
+                .where(AigcPipelineRunORM.id == run_id)
+                .with_for_update()
+            )
+            run_node = session.get(AigcPipelineRunNodeORM, (run_id, source_node_id))
+            protected_run_ids = {
+                node.config.generated_from_run_id
+                for node in current.definition.nodes
+                if isinstance(node, MANAGED_OUTPUT_NODES)
+                and node.config.generated_by_model_node_id == source_node_id
+            }
+            latest_success = session.scalar(
+                select(func.max(AigcPipelineRunORM.run_number))
+                .join(
+                    AigcPipelineRunNodeORM,
+                    AigcPipelineRunNodeORM.run_id == AigcPipelineRunORM.id,
+                )
+                .where(
+                    AigcPipelineRunORM.pipeline_id == pipeline_id,
+                    AigcPipelineRunNodeORM.node_id == source_node_id,
+                    (
+                        AigcPipelineRunORM.id.in_(protected_run_ids)
+                        | (
+                            AigcPipelineRunORM.cancellation_requested.is_(False)
+                            & (AigcPipelineRunORM.status != AigcPipelineRunStatus.CANCELED)
+                            & AigcPipelineRunNodeORM.status.in_({
+                                AigcRunNodeStatus.SUCCEEDED, AigcRunNodeStatus.REUSED,
+                            })
+                        )
+                    ),
+                )
+            ) or 0
+            reason = model_output_run_guard(
+                current.definition,
+                pipeline_id=pipeline_id,
+                source_node_id=source_node_id,
+                run=self._aigc_run_from_orm(run) if run is not None else None,
+                run_node=(
+                    self._aigc_run_node_from_orm(session, run_node)
+                    if run_node is not None else None
+                ),
+                result=result,
+                latest_success_run_number=latest_success,
+            )
+            if reason is not None:
+                return ModelOutputMaterialization(current.definition, False, reason)
             materialization = materialize_model_output_definition(
                 current.definition,
                 source_node_id=source_node_id,
@@ -3918,6 +3969,7 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
             ImageNode: "image",
             VideoNode: "video",
             AudioNode: "audio",
+            SubtitleNode: "subtitle",
         }
         references = [
             AigcPipelineAssetReference(
@@ -3943,6 +3995,7 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
             if isinstance(element, MultiTrackSubtitleElement)
             and element.asset_id is not None
         )
+        references.extend(local_model_asset_references(pipeline))
         for reference in references:
             if session.get(AssetORM, reference.asset_id) is None:
                 raise NotFoundError(f"asset not found: {reference.asset_id}")
