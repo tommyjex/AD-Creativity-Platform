@@ -7,7 +7,7 @@ import {
   Search,
   Video
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,8 +21,10 @@ import { Input } from "@/components/ui/input";
 import type { Asset, ReferenceAssetKind } from "@/lib/api-types";
 import type { MediaCompatibility } from "@/lib/aigc/media-validation";
 import { getSelectableMediaAssetKind } from "@/lib/aigc/media-assets";
-import { getSafePreviewUrl } from "@/lib/asset-display";
+import { getSafeLastFrameUrl, getSafePreviewUrl } from "@/lib/asset-display";
 import { cn } from "@/lib/utils";
+
+const ASSETS_PER_PAGE = 24;
 
 export function AigcMediaAssetDialog({
   assets,
@@ -45,20 +47,22 @@ export function AigcMediaAssetDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
   const [pendingAssetId, setPendingAssetId] = useState<string | null>(null);
+  const scrollArea = useRef<HTMLDivElement>(null);
   const currentAsset = assets.find((asset) => asset.id === currentAssetId);
   const pendingAsset = assets.find((asset) => asset.id === pendingAssetId);
   const pendingCompatibility = pendingAsset && getCompatibility
     ? getCompatibility(pendingAsset)
     : null;
-  const filteredAssets = useMemo(() => {
-    const keyword = query.trim().toLocaleLowerCase();
-    const sorted = [...assets].sort(
+  const sortedAssets = useMemo(() => open ? [...assets].sort(
       (left, right) =>
         Date.parse(right.created_at) - Date.parse(left.created_at)
-    );
-    if (!keyword) return sorted;
-    return sorted.filter((asset) =>
+    ) : [], [assets, open]);
+  const keyword = query.trim().toLocaleLowerCase();
+  const filteredAssets = useMemo(() => {
+    if (!keyword) return sortedAssets;
+    return sortedAssets.filter((asset) =>
       [
         mediaAssetName(asset),
         asset.id,
@@ -66,13 +70,22 @@ export function AigcMediaAssetDialog({
         mediaAssetSource(asset)
       ].some((value) => value.toLocaleLowerCase().includes(keyword))
     );
-  }, [assets, query]);
+  }, [sortedAssets, keyword]);
+  const pageCount = Math.max(1, Math.ceil(filteredAssets.length / ASSETS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  const start = (currentPage - 1) * ASSETS_PER_PAGE;
+  const pageAssets = filteredAssets.slice(start, start + ASSETS_PER_PAGE);
+
+  useLayoutEffect(() => {
+    if (scrollArea.current) scrollArea.current.scrollTop = 0;
+  }, [currentPage, keyword]);
 
   function changeOpen(nextOpen: boolean) {
     setOpen(nextOpen);
     if (nextOpen) {
       setPendingAssetId(currentAsset?.id ?? null);
       setQuery("");
+      setPage(1);
       return;
     }
     setPendingAssetId(null);
@@ -136,16 +149,19 @@ export function AigcMediaAssetDialog({
               <Input
                 aria-label={`搜索资产库${label}`}
                 className="pl-9"
-                onChange={(event) => setQuery(event.currentTarget.value)}
+                onChange={(event) => {
+                  setQuery(event.currentTarget.value);
+                  setPage(1);
+                }}
                 placeholder="搜索名称、文件名或资产 ID"
                 value={query}
               />
             </div>
           </div>
-          <div className="min-h-0 overflow-y-auto px-6 py-5">
+          <div className="min-h-0 overflow-y-auto px-6 py-5" ref={scrollArea}>
             {filteredAssets.length > 0 ? (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredAssets.map((asset) => {
+                {pageAssets.map((asset) => {
                   const selected = pendingAssetId === asset.id;
                   const compatibility = getCompatibility?.(asset);
                   const incompatible = compatibility?.state === "incompatible";
@@ -238,6 +254,21 @@ export function AigcMediaAssetDialog({
             )}
           </div>
           <div className="border-t border-border px-6 py-4">
+            {pageCount > 1 ? (
+              <nav aria-label="素材分页" className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <span aria-live="polite" className="text-xs text-muted-foreground">
+                  第 {currentPage} / {pageCount} 页 · 共 {filteredAssets.length} 项
+                </span>
+                <div className="flex gap-2">
+                  <Button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} size="sm" type="button" variant="outline">
+                    上一页
+                  </Button>
+                  <Button disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)} size="sm" type="button" variant="outline">
+                    下一页
+                  </Button>
+                </div>
+              </nav>
+            ) : null}
             <div className="min-w-0 text-left text-xs text-muted-foreground">
               {pendingAsset ? (
                 <span className="block max-w-80 truncate">
@@ -280,32 +311,27 @@ function MediaAssetPreview({
   asset: Asset;
   kind: ReferenceAssetKind;
 }) {
-  const previewUrl = getSafePreviewUrl(asset);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const previewUrl = kind === "video" ? getSafeLastFrameUrl(asset)
+    : kind === "image" ? getSafePreviewUrl(asset) : null;
   return (
     <div className="relative grid aspect-video place-items-center overflow-hidden bg-slate-950">
-      {kind === "image" && previewUrl ? (
+      {previewUrl && previewUrl !== failedUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          alt={mediaAssetName(asset)}
+          alt={kind === "image" ? mediaAssetName(asset) : ""}
           className="absolute inset-0 block h-full w-full object-contain"
+          decoding="async"
           loading="lazy"
+          onError={() => setFailedUrl(previewUrl)}
           src={previewUrl}
         />
-      ) : kind === "video" && previewUrl ? (
-        <video
-          aria-label={`视频缩略图：${mediaAssetName(asset)}`}
-          className="absolute inset-0 block h-full w-full object-contain"
-          muted
-          playsInline
-          preload="metadata"
-          src={previewUrl}
-        />
-      ) : (
+      ) : kind !== "video" ? (
         <div className="grid place-items-center gap-2 text-slate-300">
           <MediaKindIcon className="h-8 w-8" kind={kind} />
           <span className="text-xs">{mediaKindLabel(kind)}</span>
         </div>
-      )}
+      ) : null}
       {kind === "video" ? (
         <span className="pointer-events-none absolute inset-0 grid place-items-center">
           <span className="grid h-9 w-9 place-items-center rounded-full bg-slate-950/75 text-white">
