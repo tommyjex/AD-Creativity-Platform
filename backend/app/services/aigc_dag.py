@@ -28,6 +28,7 @@ from backend.app.schemas import (
     AigcPipelineRunMode,
     AigcVideoGenerationMode,
     AudioNode,
+    AudioGenerationNode,
     ImageNode,
     ImageToImageNode,
     JsonParserNode,
@@ -104,6 +105,7 @@ MODEL_NODE_TYPES = {
     AigcNodeType.TEXT_TO_IMAGE,
     AigcNodeType.IMAGE_TO_IMAGE,
     AigcNodeType.VIDEO_GENERATION,
+    AigcNodeType.AUDIO_GENERATION,
     AigcNodeType.VIDEO_ENHANCEMENT,
     AigcNodeType.VIDEO_FACE_BLUR,
     AigcNodeType.VIDEO_SUBTITLE_EXTRACTION,
@@ -134,6 +136,22 @@ VIDEO_REFERENCE_TOKENS = {
 
 
 def effective_model_local_inputs(node, edges) -> dict[str, object]:
+    if isinstance(node, AudioGenerationNode):
+        connected = {
+            edge.target_handle for edge in edges if edge.target_node_id == node.id
+        }
+        values = {
+            port: list(ids) for port, ids in node.config.local_asset_ids.items()
+            if port not in connected and ids
+        }
+        if "reference_audios" not in connected:
+            values["reference_audios"] = [
+                slot.asset_id for slot in node.config.local_audio_slots
+                if slot.type == "asset"
+            ]
+        if "prompt" not in connected and node.config.local_prompt is not None:
+            values["prompt"] = _compile_local_audio_prompt(node, edges)
+        return values
     if not isinstance(node.config, ModelLocalAssetConfig):
         return {}
     connected = {
@@ -156,6 +174,26 @@ def effective_model_local_inputs(node, edges) -> dict[str, object]:
             prompt = _compile_local_video_prompt(node, edges, values, prompt)
         values["prompt"] = prompt
     return values
+
+
+def _compile_local_audio_prompt(node: AudioGenerationNode, edges) -> str:
+    prompt = node.config.local_prompt or ""
+    parts = node.config.local_prompt_parts
+    if not parts or "".join(
+        part.text if part.type == "text" else part.name for part in parts
+    ) != prompt:
+        return prompt
+    keys = [
+        f"edge:{edge.id}" for edge in edges
+        if edge.target_node_id == node.id and edge.target_handle == "reference_audios"
+    ]
+    if not keys:
+        keys = [f"local:{slot.id}" for slot in node.config.local_audio_slots]
+    tokens = {key: f"@音频{index}" for index, key in enumerate(keys, 1)}
+    return "".join(
+        part.text if part.type == "text" else tokens.get(part.key, part.name)
+        for part in parts
+    )
 
 
 def _compile_local_video_prompt(node, edges, local_inputs, prompt: str) -> str:
@@ -348,7 +386,10 @@ def validate_aigc_dag(
             target, target_port.id
         ):
             max_connections = target_port.max_connections
-        if connection_count >= max_connections:
+        if connection_count >= max_connections and not (
+            isinstance(target, AudioGenerationNode)
+            and target_port.id in {"reference_audios", "reference_images"}
+        ):
             code = (
                 "input_connection_limit_exceeded"
                 if target_port.multiple
@@ -418,7 +459,9 @@ def validate_aigc_dag(
                     node_id=node.id,
                 )
             count = int(bool(value.strip())) if handle == "prompt" else len(value)
-            if count > _max_input_connections(node, handle):
+            if count > _max_input_connections(node, handle) and not isinstance(
+                node, AudioGenerationNode
+            ):
                 raise AigcDagValidationError(
                     "input_connection_limit_exceeded",
                     f"{handle} local input limit exceeded",

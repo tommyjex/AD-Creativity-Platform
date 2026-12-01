@@ -15,6 +15,7 @@ import {
   AIGC_DEFAULT_VIDEO_FACE_BLUR_CONFIG,
   AIGC_DEFAULT_VIDEO_CONFIG
 } from "@/lib/aigc/node-registry";
+import { AIGC_DEFAULT_AUDIO_CONFIG } from "@/lib/aigc/audio-generation-contract";
 import {
   AIGC_MAX_BBOX_REFERENCES
 } from "@/lib/aigc/bbox-references";
@@ -613,6 +614,7 @@ export function createAigcEditorStore(
       generatedTarget !== undefined &&
       systemEdgeKey(removedEdge, state.definition.nodes) !== null &&
       (generatedTarget.type === "image" ||
+        generatedTarget.type === "audio" ||
         generatedTarget.type === "video" ||
         generatedTarget.type === "text" ||
         generatedTarget.type === "subtitle");
@@ -635,7 +637,7 @@ export function createAigcEditorStore(
                   }
                 }
               : node.id === removedEdge.targetNodeId &&
-                  (node.type === "image" || node.type === "video" ||
+                  (node.type === "image" || node.type === "video" || node.type === "audio" ||
                     node.type === "text" || node.type === "subtitle") &&
                   detachesGeneratedMedia
                 ? {
@@ -895,7 +897,7 @@ function managedNodeKey(node: AigcV2Node): string | null {
     ].join("\u0000");
   }
   if (
-    (node.type === "image" || node.type === "video" ||
+    (node.type === "image" || node.type === "video" || node.type === "audio" ||
       node.type === "text" || node.type === "subtitle") &&
     typeof node.config.generated_by_model_node_id === "string" &&
     node.config.generated_output_handle === node.type
@@ -925,7 +927,7 @@ function systemEdgeKey(
     return managedKey;
   }
   if (
-    (target.type === "image" || target.type === "video" ||
+    (target.type === "image" || target.type === "video" || target.type === "audio" ||
       target.type === "text" || target.type === "subtitle") &&
     edge.sourceNodeId === target.config.generated_by_model_node_id &&
     edge.sourceHandle === target.config.generated_output_handle &&
@@ -962,7 +964,7 @@ function mergeManagedNode(
   } as AigcV2Node;
   if (
     base &&
-    (local.type === "image" || local.type === "video" ||
+    (local.type === "image" || local.type === "video" || local.type === "audio" ||
       local.type === "text" || local.type === "subtitle") &&
     local.type === base.type &&
     server.type === local.type
@@ -1166,6 +1168,13 @@ function createNode(
       ...common,
       type: nodeType,
       config: structuredClone(AIGC_DEFAULT_VIDEO_CONFIG)
+    };
+  }
+  if (nodeType === "audio_generation") {
+    return {
+      ...common,
+      type: nodeType,
+      config: structuredClone(AIGC_DEFAULT_AUDIO_CONFIG)
     };
   }
   if (nodeType === "video_enhancement") {

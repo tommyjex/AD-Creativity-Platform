@@ -18,6 +18,7 @@ from backend.app.schemas import (
     AigcResultKind,
     AigcRunNodeStatus,
     AigcTaskResult,
+    AudioNode,
     ImageNode,
     ImageToImageNode,
     LayerCanvasNode,
@@ -26,7 +27,7 @@ from backend.app.schemas import (
     VideoNode,
 )
 
-MANAGED_OUTPUT_NODES = (TextNode, ImageNode, VideoNode, SubtitleNode)
+MANAGED_OUTPUT_NODES = (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode)
 
 
 def _is_layer_decomposition(node: object) -> TypeGuard[ImageToImageNode]:
@@ -233,6 +234,13 @@ def materialize_model_output_definition(
             node_id=managed.id,
         )
 
+    if target_type == AigcNodeType.AUDIO and any(
+        edge.source_node_id == source_node_id
+        and edge.source_handle == output_handle
+        for edge in edges
+    ):
+        return ModelOutputMaterialization(definition, False, "already_connected")
+
     position = _new_node_position(source, nodes)
     node_id = f"{target_type.value}-{uuid4()}"
     node_payload = {
@@ -251,6 +259,7 @@ def materialize_model_output_definition(
         AigcNodeType.TEXT: TextNode,
         AigcNodeType.IMAGE: ImageNode,
         AigcNodeType.VIDEO: VideoNode,
+        AigcNodeType.AUDIO: AudioNode,
         AigcNodeType.SUBTITLE: SubtitleNode,
     }[target_type].model_validate(node_payload)
     nodes.append(created)

@@ -32,6 +32,7 @@ export const AIGC_NODE_TYPES = [
   "text_to_image",
   "image_to_image",
   "video_generation",
+  "audio_generation",
   "video_enhancement",
   "video_face_blur",
   "video_subtitle_extraction",
@@ -52,6 +53,7 @@ export const AIGC_V2_NODE_TYPES = [
   "text_to_image",
   "image_to_image",
   "video_generation",
+  "audio_generation",
   "video_enhancement",
   "video_face_blur",
   "video_subtitle_extraction",
@@ -70,13 +72,14 @@ export const AIGC_MODEL_OUTPUT_MATERIALIZATION = {
   text_to_image: { nodeType: "image", outputHandle: "image" },
   image_to_image: { nodeType: "image", outputHandle: "image" },
   video_generation: { nodeType: "video", outputHandle: "video" },
+  audio_generation: { nodeType: "audio", outputHandle: "audio" },
   video_enhancement: { nodeType: "video", outputHandle: "video" },
   video_face_blur: { nodeType: "video", outputHandle: "video" },
   video_subtitle_extraction: { nodeType: "subtitle", outputHandle: "subtitle" }
 } as const satisfies Partial<
   Record<
     AigcV2NodeType,
-    { nodeType: "text" | "image" | "video" | "subtitle"; outputHandle: "text" | "image" | "video" | "subtitle" }
+    { nodeType: "text" | "image" | "video" | "audio" | "subtitle"; outputHandle: "text" | "image" | "video" | "audio" | "subtitle" }
   >
 >;
 export const AIGC_MODEL_PRIMARY_OUTPUTS = AIGC_MODEL_OUTPUT_MATERIALIZATION;
@@ -98,6 +101,7 @@ export type AigcTaskType =
   | "layer_canvas"
   | "layer_composite"
   | "video_generation"
+  | "audio_generation"
   | "video_enhancement"
   | "video_face_blur"
   | "video_subtitle_extraction"
@@ -378,6 +382,9 @@ export interface VideoConfig extends VideoInputConfig {
 
 export interface AudioConfig extends AudioInputConfig {
   title: string | null;
+  generated_by_model_node_id?: string | null;
+  generated_output_handle?: "audio" | null;
+  generated_from_run_id?: string | null;
 }
 
 export interface SubtitleConfig extends VideoInputConfig {
@@ -498,6 +505,25 @@ export type LayerCompositeConfig = Record<string, never>;
 export type VideoReferencePort = "reference_images" | "reference_videos" | "reference_audios";
 export type VideoMediaPort = "first_frame" | "last_frame" | VideoReferencePort;
 export type VideoPromptPart = ImagePromptPart;
+
+export type AudioReferenceSlot =
+  | { id: string; type: "asset"; asset_id: string }
+  | { id: string; type: "speaker"; speaker: string };
+export type AudioPromptPart = ImagePromptPart;
+export type AudioGenerationFormat = "mp3" | "wav";
+export type AudioGenerationSampleRate = 8000 | 16000 | 24000 | 32000 | 40000 | 44100 | 48000;
+
+export interface AudioGenerationConfig extends ModelLocalPromptConfig<"reference_images"> {
+  // Stable keys: local:${slot.id} or edge:${edge.id}; never bind by ordinal.
+  local_audio_slots?: AudioReferenceSlot[];
+  local_prompt_parts?: AudioPromptPart[];
+  model: "seed-audio-1.0";
+  format: AudioGenerationFormat;
+  sample_rate: AudioGenerationSampleRate;
+  speech_rate: number;
+  loudness_rate: number;
+  pitch_rate: number;
+}
 
 export interface VideoGenerationConfig extends ModelLocalPromptConfig<VideoMediaPort> {
   local_reference_slots?: Partial<Record<VideoReferencePort, string[]>>;
@@ -723,6 +749,7 @@ export type AigcNode =
   | AigcNodeBase<"text_to_image", ImageModelConfig>
   | AigcNodeBase<"image_to_image", ImageToImageConfig>
   | AigcNodeBase<"video_generation", VideoGenerationConfig>
+  | AigcNodeBase<"audio_generation", AudioGenerationConfig>
   | AigcNodeBase<"video_enhancement", VideoEnhancementConfig>
   | AigcNodeBase<"video_face_blur", VideoFaceBlurConfig>
   | AigcNodeBase<

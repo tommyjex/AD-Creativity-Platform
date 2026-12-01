@@ -95,6 +95,7 @@ export const ASSET_TYPES = [
   "uploaded_image",
   "uploaded_video",
   "uploaded_audio",
+  "generated_audio",
   "generated_image",
   "storyboard_video",
   "final_video",

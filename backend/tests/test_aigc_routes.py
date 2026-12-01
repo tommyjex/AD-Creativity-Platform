@@ -340,6 +340,7 @@ def test_node_registry_exposes_only_schema_version_two_nodes(
         "text_to_image",
         "image_to_image",
         "video_generation",
+        "audio_generation",
         "video_enhancement",
         "video_face_blur",
         "video_subtitle_extraction",

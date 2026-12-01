@@ -675,6 +675,15 @@ describe("AIGC v2 modality node card", () => {
         expect(screen.getByTestId("aigc-image-preview")).not.toHaveClass(
           "nodrag"
         );
+        fireEvent.doubleClick(screen.getByRole("button", {
+          name: "查看原图：海报成片"
+        }));
+        const originalDownload = screen.getByRole("link", { name: "下载原图" });
+        expect(originalDownload).toHaveAttribute("download", testCase.expectedFilename);
+        expect(originalDownload).toHaveAttribute(
+          "href",
+          `/api/assets/image-result/content?download=1&filename=${encodeURIComponent(testCase.expectedFilename)}`
+        );
       }
       if (testCase.node.type === "video") {
         const video = screen.getByLabelText("播放视频：视频成片");

@@ -1235,7 +1235,7 @@ function ToolAssetCard({
 }) {
   const description = getWorkspaceAssetDescription(asset);
   const previewUrl = getSafePreviewUrl(asset);
-  const isAudio = asset.type === "uploaded_audio";
+  const isAudio = asset.type === "uploaded_audio" || asset.type === "generated_audio";
   const isVideo =
     asset.type === "uploaded_video" ||
     asset.type === "storyboard_video" ||

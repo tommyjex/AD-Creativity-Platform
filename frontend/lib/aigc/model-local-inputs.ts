@@ -4,6 +4,8 @@ export const AIGC_LOCAL_ASSET_PORTS: Record<string, Readonly<Record<string, numb
   llm: { image: 1 },
   text_to_image: { image: 10, edit_image: 1 },
   image_to_image: { image: 10, edit_image: 1 },
+  // Audio assets/speakers live in local_audio_slots; limits are run-time checks.
+  audio_generation: { reference_images: Number.POSITIVE_INFINITY },
   video_generation: {
     first_frame: 1, last_frame: 1, reference_images: 30,
     reference_videos: 10, reference_audios: 10
@@ -21,7 +23,7 @@ export function normalizeModelLocalInputs(
   const ports = AIGC_LOCAL_ASSET_PORTS[nodeType];
   if (!ports) return result;
   if (config.local_prompt !== undefined) {
-    if (!["llm", "text_to_image", "image_to_image", "video_generation"].includes(nodeType)) {
+    if (!["llm", "text_to_image", "image_to_image", "video_generation", "audio_generation"].includes(nodeType)) {
       throw new Error("local_prompt is unsupported");
     }
     if (config.local_prompt !== null && typeof config.local_prompt !== "string") {

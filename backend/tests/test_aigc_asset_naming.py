@@ -8,6 +8,7 @@ from backend.app.services.aigc_asset_naming import (
     aigc_generated_output_metadata,
     aigc_node_display_name,
     build_aigc_generated_asset_name,
+    build_aigc_download_filename,
     build_aigc_output_asset_name,
 )
 
@@ -51,6 +52,27 @@ def test_build_name_uses_chinese_canvas_and_duplicate_node_order() -> None:
         mime_type="image/png",
         output_ordinal=0,
     ) == "商品主图-图生图2-图片1.png"
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "extension"),
+    [("audio/mpeg", ".mp3"), ("audio/wav", ".wav")],
+)
+def test_audio_output_generated_and_download_names(mime_type, extension):
+    definition = _definition([
+        _node("first", "audio_generation"),
+        _node("second", "audio_generation"),
+    ])
+    assert build_aigc_output_asset_name(
+        pipeline_name="配音画布", definition_snapshot=definition,
+        node_id="second", mime_type=mime_type, output_ordinal=0,
+    ) == f"配音画布-音频生成2-音频1{extension}"
+    assert build_aigc_generated_asset_name(
+        node_name="旁白", mime_type=mime_type, output_ordinal=0,
+    ) == f"旁白{extension}"
+    assert build_aigc_download_filename(
+        basename=f"旁白{extension}", mime_type=mime_type,
+    ) == f"旁白{extension}"
 
 
 def test_build_name_migrates_v1_and_prefers_config_title() -> None:

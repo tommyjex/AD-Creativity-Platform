@@ -467,6 +467,7 @@ def create_media_asset(
         AssetType.STORYBOARD_VIDEO: ("mp4", "video/mp4"),
         AssetType.FINAL_VIDEO: ("mp4", "video/mp4"),
         AssetType.UPLOADED_AUDIO: ("mp3", "audio/mpeg"),
+        AssetType.GENERATED_AUDIO: ("mp3", "audio/mpeg"),
     }[asset_type]
     repository.create_asset(
         AssetCreate(
@@ -2416,10 +2417,12 @@ def test_gateway_rolls_back_partial_layer_upload(
     assert storage_client.deletes[0] not in storage_client.objects
 
 
+@pytest.mark.parametrize("audio_type", [AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO])
 def test_gateway_resolves_multi_track_assets_and_uses_mock_mediakit(
     repository: InMemoryRepository,
     test_asset_storage: AssetStorageService,
     monkeypatch: pytest.MonkeyPatch,
+    audio_type: AssetType,
 ) -> None:
     custom_font_url = (
         "https://xujianhua-utils.tos-cn-beijing.volces.com/"
@@ -2428,7 +2431,7 @@ def test_gateway_resolves_multi_track_assets_and_uses_mock_mediakit(
     for asset_id, asset_type in (
         ("video-input", AssetType.UPLOADED_VIDEO),
         ("image-input", AssetType.UPLOADED_IMAGE),
-        ("audio-input", AssetType.UPLOADED_AUDIO),
+        ("audio-input", audio_type),
     ):
         create_media_asset(
             repository,
@@ -2437,7 +2440,7 @@ def test_gateway_resolves_multi_track_assets_and_uses_mock_mediakit(
             metadata=(
                 {"duration_seconds": 2}
                 if asset_type
-                in {AssetType.UPLOADED_VIDEO, AssetType.UPLOADED_AUDIO}
+                in {AssetType.UPLOADED_VIDEO, AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO}
                 else None
             ),
         )
@@ -3502,14 +3505,16 @@ def test_gateway_normalizes_timeout_as_retryable(
     assert error.value.retryable is True
 
 
+@pytest.mark.parametrize("audio_type", [AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO])
 def test_gateway_executes_video_with_ordered_inputs_and_persists_output(
     repository: InMemoryRepository,
     test_asset_storage: AssetStorageService,
+    audio_type: AssetType,
 ) -> None:
     for asset_id in ("image-a", "image-b"):
         create_media_asset(repository, asset_id, AssetType.UPLOADED_IMAGE)
     create_media_asset(repository, "video-a", AssetType.UPLOADED_VIDEO)
-    create_media_asset(repository, "audio-a", AssetType.UPLOADED_AUDIO)
+    create_media_asset(repository, "audio-a", audio_type)
     generation = FakeAigcGeneration()
     gateway = AigcModelGateway(repository, generation, test_asset_storage)  # type: ignore[arg-type]
     task = create_persisted_task(

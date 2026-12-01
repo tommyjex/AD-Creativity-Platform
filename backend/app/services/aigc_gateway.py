@@ -86,6 +86,7 @@ from backend.app.schemas.seedance import (
     validate_seedance_resolution,
 )
 from backend.app.services.assets import (
+    AigcGeneratedAudioAssetInput,
     AigcMultiTrackAssetInput,
     AigcVideoFaceBlurAssetInput,
     AigcVideoEnhancementAssetInput,
@@ -139,7 +140,17 @@ from backend.app.services.mediakit_video_ocr import (
     MediaKitVideoOcrError,
 )
 from backend.app.services.subtitles import segments_to_srt
+from backend.app.services.volc_audio import (
+    REFERENCE_MAX_BYTES,
+    VolcAudioClient,
+    VolcAudioConfig,
+    VolcAudioError,
+    VolcAudioReference,
+    VolcAudioRequest,
+    audio_event,
+)
 
+AIGC_AUDIO_EXECUTOR_VERSION = "aigc-audio-v1"
 AIGC_LLM_EXECUTOR_VERSION = "aigc-llm-v1"
 AIGC_IMAGE_EXECUTOR_VERSION = "aigc-image-v3"
 AIGC_ENABLED_IMAGE_MODELS = frozenset(
@@ -424,6 +435,7 @@ class AigcModelGateway:
         asset_storage: AssetStorageService,
         *,
         media_inspector: MediaInspector | None = None,
+        audio_client_factory: Callable[[], VolcAudioClient] | None = None,
         video_timeout_seconds: float = AIGC_VIDEO_TIMEOUT_SECONDS,
         naming_timeout_seconds: float = (
             AIGC_GENERATED_MEDIA_NAMING_TIMEOUT_SECONDS
@@ -453,6 +465,7 @@ class AigcModelGateway:
         self.generation = generation
         self.asset_storage = asset_storage
         self.media_inspector = media_inspector
+        self.audio_client_factory = audio_client_factory or VolcAudioClient
         if video_timeout_seconds <= 0:
             raise ValueError("video_timeout_seconds must be positive")
         self.video_timeout_seconds = video_timeout_seconds
@@ -577,7 +590,9 @@ class AigcModelGateway:
             "task_id": task.task_id,
             "task_type": task.type.value,
             "provider": (
-                "mediakit"
+                "volc_audio"
+                if task.type == AigcTaskType.AUDIO_GENERATION
+                else "mediakit"
                 if task.type
                 in {
                     AigcTaskType.VIDEO_ENHANCEMENT,
@@ -628,6 +643,11 @@ class AigcModelGateway:
                     with log_context(**context):
                         result = await self._execute_video(task)
                 executor_version = AIGC_VIDEO_EXECUTOR_VERSION
+            elif task.type == AigcTaskType.AUDIO_GENERATION:
+                with log_context(**context, attempt_id=str(task.attempt)):
+                    result = await self._execute_audio(task)
+                executor_version = AIGC_AUDIO_EXECUTOR_VERSION
+                provider_request_id = result.assets[0].metadata.get("provider_logid")
             elif task.type == AigcTaskType.VIDEO_ENHANCEMENT:
                 result = await self._execute_video_enhancement(task)
                 executor_version = AIGC_VIDEO_ENHANCEMENT_EXECUTOR_VERSION
@@ -648,6 +668,14 @@ class AigcModelGateway:
                         stage="dispatch",
                     )
                 )
+        except VolcAudioError as exc:
+            raise AigcGatewayError(
+                AigcTaskError(
+                    code="timeout" if exc.code == "generation_timeout" else exc.code,
+                    message=str(exc)[:500], stage=exc.phase, request_id=exc.logid,
+                ),
+                retryable=False,
+            ) from None
         except TimeoutError as exc:
             raise AigcGatewayError(
                 AigcTaskError(
@@ -789,6 +817,115 @@ class AigcModelGateway:
             **context,
         )
         return execution
+
+    async def _execute_audio(self, task: AigcPipelineTaskAttempt) -> AigcTaskResult:
+        params = task.params
+        references = []
+        input_references = []
+        audio_references = params.get("audio_references", [])
+        images = params.get("reference_image_asset_ids", [])
+        if images and (len(images) != 1 or audio_references):
+            raise VolcAudioError(
+                "mixed_references", "Use one image without audio or speaker references.",
+                phase="validate",
+            )
+        if len(audio_references) > 3:
+            raise VolcAudioError(
+                "too_many_references", "At most three audio or speaker references are allowed.",
+                phase="validate",
+            )
+        ordered = [
+            ("audio", reference) for reference in audio_references
+        ] + [("image", {"type": "asset", "asset_id": asset_id}) for asset_id in images]
+        started = perf_counter()
+        try:
+            for ordinal, (kind, reference) in enumerate(ordered):
+                if reference["type"] == "speaker":
+                    references.append(VolcAudioReference(
+                        kind="speaker", speaker=reference["speaker"],
+                    ))
+                    continue
+                asset = self.repository.get_asset(reference["asset_id"])
+                allowed = (
+                    {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO}
+                    if kind == "audio" else
+                    {AssetType.UPLOADED_IMAGE, AssetType.GENERATED_IMAGE}
+                )
+                if (
+                    asset.asset_role != AssetRole.PUBLIC
+                    or asset.status != Status.SUCCEEDED or asset.type not in allowed
+                    or not (asset.mime_type or "").lower().startswith(f"{kind}/")
+                ):
+                    raise VolcAudioError(
+                        "invalid_reference_asset", "Audio reference asset is unavailable.",
+                        phase="input_resolution",
+                    )
+                if asset.size_bytes and asset.size_bytes > REFERENCE_MAX_BYTES:
+                    raise VolcAudioError(
+                        "reference_too_large", "Each reference must not exceed 10 MB.",
+                        phase="validate",
+                    )
+                content = await self.asset_storage.read_asset_content(asset)
+                references.append(VolcAudioReference(kind=kind, content=content))
+                input_references.append(AigcPipelineTaskAssetReference(
+                    task_id=task.task_id, direction=AigcAssetDirection.INPUT,
+                    slot=f"reference_{'audios' if kind == 'audio' else 'images'}",
+                    ordinal=ordinal, asset_id=asset.id,
+                ))
+        except VolcAudioError:
+            raise
+        except Exception:
+            raise VolcAudioError(
+                "reference_read_failed", "Audio reference asset could not be read.",
+                phase="input_resolution",
+            ) from None
+        audio_event(
+            "audio.input_resolution", outcome="succeeded",
+            duration_ms=(perf_counter() - started) * 1000, reference_count=len(references),
+        )
+        request = VolcAudioRequest(
+            text_prompt=str(params.get("prompt") or ""),
+            model=str(params.get("model") or ""),
+            references=tuple(references),
+            audio_config=VolcAudioConfig(**{
+                key: params[key] for key in (
+                    "format", "sample_rate", "speech_rate", "loudness_rate", "pitch_rate",
+                ) if key in params
+            }),
+        )
+        # Speaker slots have no asset but still occupy a provider reference ordinal.
+        # Record inputs here so storage does not compact those gaps.
+        try:
+            self.repository.add_aigc_task_assets(input_references)
+        except Exception:
+            raise VolcAudioError(
+                "input_reference_persist_failed", "Audio input references could not be saved.",
+                phase="input_resolution",
+            ) from None
+        result = await self.audio_client_factory().generate(
+            request, request_id=task.task_id,
+        )
+        output = await self.asset_storage.store_aigc_generated_audio(
+            self.repository, AigcGeneratedAudioAssetInput(
+                result=result, pipeline_id=task.pipeline_id, run_id=task.run_id,
+                node_id=task.node_id, task_id=task.task_id, input_asset_ids={},
+                naming_context=self._asset_naming_context(task),
+            ),
+        )
+        visible = self.asset_storage.with_access_url(output)
+        return AigcTaskResult(
+            kind=AigcResultKind.ASSETS,
+            assets=[AigcResultAsset(
+                asset_id=output.id, ordinal=0, mime_type=output.mime_type,
+                download_url=visible.url, available=True,
+                metadata={
+                    key: output.metadata[key] for key in (
+                        "provider", "operation", "format", "duration", "original_duration",
+                        "duration_seconds", "provider_request_id", "provider_logid",
+                    ) if key in output.metadata
+                },
+            )],
+        )
 
     async def _execute_llm(
         self,
@@ -1881,7 +2018,7 @@ class AigcModelGateway:
             (
                 "reference_audios",
                 params.reference_audio_asset_ids,
-                {AssetType.UPLOADED_AUDIO},
+                {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO},
                 "audio",
             ),
         ]
@@ -2222,7 +2359,7 @@ class AigcModelGateway:
                 AssetType.UPLOADED_IMAGE,
                 AssetType.GENERATED_IMAGE,
             },
-            "audio": {AssetType.UPLOADED_AUDIO},
+            "audio": {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO},
             "subtitle": {AssetType.SUBTITLE},
         }
         input_asset_ids: dict[str, list[str]] = {

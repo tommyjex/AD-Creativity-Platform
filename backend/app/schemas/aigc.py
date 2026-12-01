@@ -130,6 +130,7 @@ class AigcNodeType(str, Enum):
     TEXT_TO_IMAGE = "text_to_image"
     IMAGE_TO_IMAGE = "image_to_image"
     VIDEO_GENERATION = "video_generation"
+    AUDIO_GENERATION = "audio_generation"
     VIDEO_ENHANCEMENT = "video_enhancement"
     VIDEO_FACE_BLUR = "video_face_blur"
     VIDEO_SUBTITLE_EXTRACTION = "video_subtitle_extraction"
@@ -149,6 +150,7 @@ AIGC_MODEL_OUTPUT_MATERIALIZATION: dict[
     AigcNodeType.TEXT_TO_IMAGE: (AigcNodeType.IMAGE, "image"),
     AigcNodeType.IMAGE_TO_IMAGE: (AigcNodeType.IMAGE, "image"),
     AigcNodeType.VIDEO_GENERATION: (AigcNodeType.VIDEO, "video"),
+    AigcNodeType.AUDIO_GENERATION: (AigcNodeType.AUDIO, "audio"),
     AigcNodeType.VIDEO_ENHANCEMENT: (AigcNodeType.VIDEO, "video"),
     AigcNodeType.VIDEO_FACE_BLUR: (AigcNodeType.VIDEO, "video"),
 }
@@ -216,6 +218,7 @@ class AigcTaskType(str, Enum):
     LAYER_CANVAS = "layer_canvas"
     LAYER_COMPOSITE = "layer_composite"
     VIDEO_GENERATION = "video_generation"
+    AUDIO_GENERATION = "audio_generation"
     VIDEO_ENHANCEMENT = "video_enhancement"
     VIDEO_FACE_BLUR = "video_face_blur"
     VIDEO_SUBTITLE_EXTRACTION = "video_subtitle_extraction"
@@ -1103,6 +1106,31 @@ def _validate_generated_model_output_fields(
 
 class AudioConfig(AudioInputConfig):
     title: str | None = Field(default=None, min_length=1, max_length=120)
+    generated_by_model_node_id: str | None = Field(
+        default=None, min_length=1, max_length=120,
+        exclude_if=lambda value: value is None,
+    )
+    generated_output_handle: Literal["audio"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    generated_from_run_id: str | None = Field(
+        default=None, min_length=1, max_length=120,
+        exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("generated_by_model_node_id", "generated_from_run_id")
+    @classmethod
+    def strip_generated_model_output_field(cls, value: str | None) -> str | None:
+        return _strip_generated_model_output_field(value)
+
+    @model_validator(mode="after")
+    def validate_generated_model_output(self) -> "AudioConfig":
+        _validate_generated_model_output_fields(
+            self.generated_by_model_node_id,
+            self.generated_output_handle,
+            self.generated_from_run_id,
+        )
+        return self
 
 
 class SubtitleConfig(VideoConfig):
@@ -1304,6 +1332,110 @@ class LayerCanvasConfig(SchemaModel):
 
 class LayerCompositeConfig(SchemaModel):
     pass
+
+
+AIGC_AUDIO_SAMPLE_RATES = {
+    "mp3": (8000, 16000, 24000, 32000, 44100, 48000),
+    "wav": (8000, 16000, 24000, 32000, 40000, 44100, 48000),
+}
+AIGC_AUDIO_DEFAULT_SAMPLE_RATES = {"mp3": 44100, "wav": 40000}
+
+
+class AudioReferenceSlotBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Identity is independent of the source and ordinal; never renumber it.
+    id: str = Field(min_length=1, max_length=130)
+
+    @field_validator("id")
+    @classmethod
+    def validate_slot_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("audio slot id must not be blank")
+        return value
+
+
+class AudioAssetReferenceSlot(AudioReferenceSlotBase):
+    type: Literal["asset"]
+    asset_id: str = Field(min_length=1, max_length=120)
+
+    @field_validator("asset_id")
+    @classmethod
+    def normalize_asset_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("audio asset id must not be blank")
+        return value.strip()
+
+
+class AudioSpeakerReferenceSlot(AudioReferenceSlotBase):
+    type: Literal["speaker"]
+    speaker: str = Field(min_length=1)
+
+    @field_validator("speaker")
+    @classmethod
+    def normalize_speaker(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("audio speaker must not be blank")
+        return value.strip()
+
+
+AudioReferenceSlot: TypeAlias = Annotated[
+    AudioAssetReferenceSlot | AudioSpeakerReferenceSlot, Field(discriminator="type")
+]
+AudioPromptPart: TypeAlias = Annotated[
+    AigcImagePromptText | AigcImagePromptReference, Field(discriminator="type")
+]
+
+
+class AudioGenerationConfig(SchemaModel):
+    model: Literal["seed-audio-1.0"] = "seed-audio-1.0"
+    local_prompt: str | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    local_prompt_parts: list[AudioPromptPart] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    # This single ordered list owns both assets and speakers. An audio wire
+    # overrides the entire list; image wires override only local_asset_ids.
+    local_audio_slots: list[AudioReferenceSlot] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    local_asset_ids: dict[Literal["reference_images"], list[str]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+    format: Literal["mp3", "wav"] = "mp3"
+    sample_rate: int = Field(default=44100, strict=True)
+    speech_rate: int = Field(default=0, ge=-50, le=100, strict=True)
+    loudness_rate: int = Field(default=0, ge=-50, le=100, strict=True)
+    pitch_rate: int = Field(default=0, ge=-12, le=12, strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_sample_rate(cls, value: object) -> object:
+        if isinstance(value, dict) and "sample_rate" not in value:
+            if value.get("format") == "wav":
+                return {**value, "sample_rate": 40000}
+        return value
+
+    @field_validator("local_asset_ids")
+    @classmethod
+    def normalize_images(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        if any(
+            not asset_id.strip() or len(asset_id.strip()) > 120
+            for ids in value.values() for asset_id in ids
+        ):
+            raise ValueError("invalid local asset id")
+        return {port: [asset_id.strip() for asset_id in ids] for port, ids in value.items()}
+
+    @model_validator(mode="after")
+    def validate_audio_contract(self) -> "AudioGenerationConfig":
+        if self.sample_rate not in AIGC_AUDIO_SAMPLE_RATES[self.format]:
+            raise ValueError("invalid audio sample rate for format")
+        ids = [slot.id for slot in self.local_audio_slots]
+        if len(ids) != len(set(ids)):
+            raise ValueError("audio slot ids must be unique")
+        # Availability, counts, prompt length and mixed media are run checks,
+        # not save checks: incomplete/conflicting drafts must remain editable.
+        return self
 
 
 class VideoGenerationConfig(ModelLocalPromptConfig):
@@ -2123,6 +2255,11 @@ class VideoGenerationNode(AigcNodeBase):
     config: VideoGenerationConfig = Field(default_factory=VideoGenerationConfig)
 
 
+class AudioGenerationNode(AigcNodeBase):
+    type: Literal[AigcNodeType.AUDIO_GENERATION]
+    config: AudioGenerationConfig = Field(default_factory=AudioGenerationConfig)
+
+
 class VideoEnhancementNode(AigcNodeBase):
     type: Literal[AigcNodeType.VIDEO_ENHANCEMENT]
     config: VideoEnhancementConfig = Field(default_factory=VideoEnhancementConfig)
@@ -2184,6 +2321,7 @@ AigcNode: TypeAlias = Annotated[
     | TextToImageNode
     | ImageToImageNode
     | VideoGenerationNode
+    | AudioGenerationNode
     | VideoEnhancementNode
     | VideoFaceBlurNode
     | VideoSubtitleExtractionNode
@@ -2205,6 +2343,7 @@ AigcV2Node: TypeAlias = Annotated[
     | TextToImageNode
     | ImageToImageNode
     | VideoGenerationNode
+    | AudioGenerationNode
     | VideoEnhancementNode
     | VideoFaceBlurNode
     | VideoSubtitleExtractionNode
@@ -2288,7 +2427,7 @@ class AigcPipelineDefinitionV2(SchemaModel):
         generated_media = [
             node
             for node in self.nodes
-            if isinstance(node, (TextNode, ImageNode, VideoNode, SubtitleNode))
+            if isinstance(node, (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode))
             and node.config.generated_by_model_node_id is not None
             and node.config.generated_output_handle is not None
         ]
@@ -2600,6 +2739,22 @@ AIGC_NODE_REGISTRY: tuple[AigcNodeRegistryItem, ...] = (
         ],
         outputs=[_port("video", "视频", AigcPortType.VIDEO_ASSET)],
         models=list(SEEDANCE_MODELS),
+    ),
+    AigcNodeRegistryItem(
+        type=AigcNodeType.AUDIO_GENERATION,
+        label="音频生成",
+        category=AigcNodeCategory.MODEL,
+        executable=True,
+        inputs=[
+            _port("prompt", "提示词", AigcPortType.TEXT, required=False),
+            _port(
+                "reference_audios", "参考音频", AigcPortType.AUDIO_ASSET,
+                required=False, multiple=True, max_connections=3,
+            ),
+            _port("reference_images", "参考图片", AigcPortType.IMAGE_ASSET, required=False),
+        ],
+        outputs=[_port("audio", "音频", AigcPortType.AUDIO_ASSET)],
+        models=["seed-audio-1.0"],
     ),
     AigcNodeRegistryItem(
         type=AigcNodeType.VIDEO_ENHANCEMENT,

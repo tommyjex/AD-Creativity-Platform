@@ -5,6 +5,7 @@ import {
   type AigcPipelineDefinitionV2
 } from "@/lib/aigc/types";
 import { normalizeAigcImageGenerationDraftConfig } from "@/lib/aigc/image-generation-contract";
+import { normalizeAudioGenerationConfig } from "@/lib/aigc/audio-generation-contract";
 import { normalizeModelLocalInputs, normalizeVideoPromptFields } from "@/lib/aigc/model-local-inputs";
 
 const LEGACY_MODALITY_TYPES = new Set([
@@ -297,7 +298,7 @@ function normalizeMediaConfig(
   value: unknown,
   title: string | null | undefined,
   allowStoredTitle = true,
-  generatedModality?: "video" | "subtitle"
+  generatedModality?: "video" | "audio" | "subtitle"
 ): Record<string, unknown> {
   const config = record(value, "node config");
   exactKeys(
@@ -331,7 +332,7 @@ function normalizeMediaConfig(
 
 function normalizeGeneratedModelOutput(
   config: Record<string, unknown>,
-  modality: "text" | "image" | "video" | "subtitle"
+  modality: "text" | "image" | "video" | "audio" | "subtitle"
 ): Record<string, unknown> {
   const keys = [
     "generated_by_model_node_id",
@@ -427,6 +428,16 @@ function normalizeNode(
     }
   }
 
+  if (type === "audio_generation") {
+    try {
+      migrated.config = normalizeAudioGenerationConfig(config);
+    } catch (error) {
+      throw new AigcDefinitionMigrationError(
+        error instanceof Error ? error.message : "invalid audio config"
+      );
+    }
+  }
+
   if (version === 2) {
     if (type === "text") migrated.config = normalizeTextConfig(config, undefined);
     if (type === "image") migrated.config = normalizeImageConfig(config, undefined);
@@ -435,7 +446,7 @@ function normalizeNode(
         config,
         undefined,
         true,
-        type === "video" || type === "subtitle" ? type : undefined
+        type
       );
     }
     if (type === "json_parser") {
@@ -585,7 +596,7 @@ export function migrateAigcDefinitionV2(
     normalizedNodes.map((node) => [String(node.id), node])
   );
   const generatedKeys = normalizedNodes.flatMap((node) => {
-    if (!["text", "image", "video", "subtitle"].includes(String(node.type))) return [];
+    if (!["text", "image", "video", "audio", "subtitle"].includes(String(node.type))) return [];
     const config = record(node.config, "node config");
     if (
       typeof config.generated_by_model_node_id !== "string" ||

@@ -1348,7 +1348,7 @@ function isAssetCompatibleWithKind(
     );
   }
 
-  return asset.type === "uploaded_audio";
+  return asset.type === "uploaded_audio" || asset.type === "generated_audio";
 }
 
 function kindLabel(kind: ReferenceAssetKind): string {

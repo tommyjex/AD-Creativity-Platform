@@ -175,6 +175,11 @@ export function createAigcRunProjection(
   );
   const selectedDetail =
     selectedRunId === null ? undefined : details.get(selectedRunId);
+  const selectedRun =
+    selectedDetail?.run ?? newestFirst.find((run) => run.id === selectedRunId);
+  const selectedScope = selectedRun
+    ? getAigcRunProjectionNodeIds(selectedRun)
+    : null;
 
   function detailForNode(
     candidates: readonly AigcPipelineRun[],
@@ -253,8 +258,13 @@ export function createAigcRunProjection(
       if (
         selectedRunId !== null &&
         node &&
-        generatedMediaRunId(node) !== null
+        generatedMediaRunId(node) !== null &&
+        "generated_by_model_node_id" in node.config &&
+        typeof node.config.generated_by_model_node_id === "string" &&
+        selectedScope?.has(node.config.generated_by_model_node_id)
       ) {
+        // Hide future outputs only for history in their producer's branch.
+        // Selecting another branch must preserve this node's provenance Run.
         return null;
       }
       const activeRun = activeRunForNodeId(nodeId);
@@ -290,7 +300,7 @@ function generatedMediaRunId(
   node: AigcDefinition["nodes"][number]
 ): string | null {
   if (
-    (node.type !== "image" && node.type !== "video" &&
+    (node.type !== "image" && node.type !== "video" && node.type !== "audio" &&
       node.type !== "text" && node.type !== "subtitle") ||
     typeof node.config.generated_by_model_node_id !== "string" ||
     node.config.generated_output_handle !== node.type ||

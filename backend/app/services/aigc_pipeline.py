@@ -173,6 +173,27 @@ def canonicalize_aigc_definition(
                     continue
                 config.pop("local_asset_ids", None)
                 config.pop("local_image_slots", None)
+                if node.get("type") == "audio_generation":
+                    speakers = [
+                        slot for slot in config.pop("local_audio_slots", [])
+                        if slot["type"] == "speaker"
+                    ]
+                    if speakers:
+                        config["local_audio_slots"] = speakers
+                    retained_keys = {f"local:{slot['id']}" for slot in speakers}
+                    parts = config.get("local_prompt_parts", [])
+                    config["local_prompt_parts"] = [
+                        {"type": "text", "text": part["name"]}
+                        if part["type"] == "reference"
+                        and part["key"].startswith("local:")
+                        and part["key"] not in retained_keys
+                        else part
+                        for part in parts
+                    ]
+                    if not any(
+                        part["type"] == "reference" for part in config["local_prompt_parts"]
+                    ):
+                        config.pop("local_prompt_parts")
                 if node.get("type") == "video_generation":
                     config.pop("local_reference_slots", None)
                     parts = config.get("local_prompt_parts", [])

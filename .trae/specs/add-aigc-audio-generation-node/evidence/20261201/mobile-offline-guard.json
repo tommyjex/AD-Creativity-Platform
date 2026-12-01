@@ -1,0 +1,17 @@
+{
+  "status": "PASS",
+  "real_provider_requests": 0,
+  "forwarded_api": 0,
+  "media_kinds": [
+    "audio/mpeg",
+    "audio/wav",
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+  ],
+  "materialized_run": "audio-final-run-1",
+  "timed_out_mapping": {
+    "run_status": "failed",
+    "node_status": "timed_out"
+  }
+}

@@ -134,6 +134,7 @@ def test_node_registry_contains_all_schema_version_one_nodes() -> None:
         AigcNodeType.TEXT_TO_IMAGE,
         AigcNodeType.IMAGE_TO_IMAGE,
         AigcNodeType.VIDEO_GENERATION,
+        AigcNodeType.AUDIO_GENERATION,
         AigcNodeType.VIDEO_ENHANCEMENT,
         AigcNodeType.VIDEO_FACE_BLUR,
         AigcNodeType.VIDEO_SUBTITLE_EXTRACTION,

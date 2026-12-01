@@ -6,7 +6,7 @@ const MEDIA_ASSET_TYPES: Record<
 > = {
   image: new Set(["generated_image", "uploaded_image"]),
   video: new Set(["uploaded_video", "storyboard_video", "final_video"]),
-  audio: new Set(["uploaded_audio"])
+  audio: new Set(["uploaded_audio", "generated_audio"])
 };
 
 export function getSelectableMediaAssetKind(asset: Asset): ReferenceAssetKind | null {

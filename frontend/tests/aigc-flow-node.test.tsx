@@ -226,6 +226,19 @@ describe("AIGC image nodes", () => {
 
   it.each([
     {
+      assetId: "generated-audio",
+      downloadUrl: "/api/assets/generated-audio/content",
+      filename: "音频片头-1.wav",
+      label: "下载音频：音频片头",
+      mimeType: "audio/wav",
+      node: {
+        id: "audio-model", type: "audio_generation", custom_name: "音频片头",
+        position: { x: 0, y: 0 }, size: { width: 240, height: 160 },
+        config: { model: "seed-audio-1.0", format: "wav", sample_rate: 40000,
+          speech_rate: 0, loudness_rate: 0, pitch_rate: 0 }
+      } satisfies AigcV2Node
+    },
+    {
       assetId: "generated-image",
       downloadUrl: "/api/assets/generated-image/content",
       filename: "雨夜霓虹跑车.png",
@@ -1045,6 +1058,13 @@ describe("AIGC image nodes", () => {
     preview.parentElement?.addEventListener("dblclick", canvasDoubleClick);
     fireEvent.doubleClick(previewEntry);
     expect(screen.getByRole("heading", { name: "查看原图" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "查看原图" })).toHaveClass("sr-only");
+    const originalDownload = screen.getByRole("link", { name: "下载原图" });
+    expect(originalDownload).toHaveAttribute("download", "产品横图.png");
+    expect(originalDownload).toHaveAttribute(
+      "href",
+      "/api/assets/asset-1/content?download=1"
+    );
     expect(canvasDoubleClick).not.toHaveBeenCalled();
     expect(screen.getByAltText("产品横图.png 原图预览")).toHaveClass(
       "object-contain"

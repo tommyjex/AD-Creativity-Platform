@@ -42,6 +42,7 @@ from backend.app.services.video_subtitle_grounding import (
     VideoSubtitleGroundingService,
 )
 from backend.app.services.workflow import WorkflowService
+from backend.app.services.volc_audio import VolcAudioClient
 
 _aigc_runtimes: WeakKeyDictionary[object, AigcPipelineRuntime] = WeakKeyDictionary()
 _auth_services: WeakKeyDictionary[object, AuthService] = WeakKeyDictionary()
@@ -224,6 +225,7 @@ def get_aigc_pipeline_runtime(
                 generation,
                 asset_storage,
                 media_inspector=media_inspector,
+                audio_client_factory=lambda: VolcAudioClient(settings),
                 video_timeout_seconds=settings.aigc_video_timeout_seconds,
                 video_enhancement_client_factory=(video_enhancement_client_factory),
                 video_enhancement_poll_interval_seconds=(

@@ -158,6 +158,8 @@ class Settings(BaseModel):
     ark_image_timeout_seconds: int = Field(default=600, gt=0)
     ark_video_timeout_seconds: int = Field(default=1800, gt=0)
     ark_video_poll_interval_seconds: int = Field(default=3, gt=0)
+    volc_audio_api_key: SecretStr | None = Field(default=None, repr=False)
+    volc_audio_timeout_seconds: int = Field(default=300, gt=0)
     enable_experimental_video_subtitle_grounding: bool = False
     enable_experimental_video_subtitle_grounding_debug: bool = False
     video_subtitle_grounding_model: str = Field(
@@ -386,6 +388,10 @@ class Settings(BaseModel):
             ark_api_key=_get_secret_env_first(
                 "ARK_API_KEY",
                 "BYTEPLUS_ARK_API_KEY",
+            ),
+            volc_audio_api_key=_get_secret_env_first("VOLC_AUDIO_API_KEY"),
+            volc_audio_timeout_seconds=_parse_positive_int_env(
+                "VOLC_AUDIO_TIMEOUT_SECONDS", 300,
             ),
             ark_base_url=getenv(
                 "ARK_BASE_URL",

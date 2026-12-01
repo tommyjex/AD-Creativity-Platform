@@ -59,14 +59,16 @@ export function getAigcVideoDownload(
 
 export function getAigcAudioDownload(
   asset: AigcResultAsset | undefined,
-  title: string
+  title: string,
+  definition?: AigcPipelineDefinition | AigcPipelineDefinitionV2
 ): AigcAssetDownload | null {
   return getAigcAssetDownload(
     asset,
     title,
     "音频结果",
     audioExtension,
-    false
+    asset?.metadata?.origin === "aigc" || asset?.metadata?.name_scheme === "aigc_generated_node_v2",
+    definition
   );
 }
 
@@ -166,8 +168,9 @@ function currentGeneratedNodeName(
     !(
       node.type === "text_to_image" ||
       node.type === "video_generation" ||
+      node.type === "audio_generation" ||
       (metadataText(asset, "name_scheme") === "aigc_generated_node_v2" &&
-        (node.type === "image" || node.type === "video")) ||
+        (node.type === "image" || node.type === "video" || node.type === "audio")) ||
       (node.type === "image_to_image" &&
         node.config.operation !== "layer_decomposition")
     )
@@ -198,7 +201,9 @@ function sanitizeBasename(value: string, fallback: string): string {
     ".mov",
     ".mp4",
     ".png",
-    ".webp"
+    ".webp",
+    ".mp3",
+    ".wav"
   ]) {
     if (sanitized.toLowerCase().endsWith(extension)) {
       sanitized = sanitized

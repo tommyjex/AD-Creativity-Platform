@@ -38,6 +38,7 @@ def test_v2_registry_defines_five_non_executable_modality_nodes() -> None:
         "text_to_image",
         "image_to_image",
         "video_generation",
+        "audio_generation",
         "video_enhancement",
         "video_face_blur",
         "video_subtitle_extraction",

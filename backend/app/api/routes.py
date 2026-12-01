@@ -5585,7 +5585,8 @@ def _tool_asset_matches_kind(asset: Asset, kind: ReferenceAssetKind) -> bool:
             AssetType.STORYBOARD_VIDEO,
             AssetType.FINAL_VIDEO,
         },
-        ReferenceAssetKind.AUDIO: asset.type == AssetType.UPLOADED_AUDIO,
+        ReferenceAssetKind.AUDIO: asset.type
+        in {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO},
     }[kind]
     mime_type = (asset.mime_type or "").lower()
     return type_matches and mime_type.startswith(f"{kind.value}/")
@@ -5650,7 +5651,9 @@ def _validate_reference_asset(
             AssetType.FINAL_VIDEO,
         } or mime_type.startswith("video/")
     elif kind == ReferenceAssetKind.AUDIO:
-        valid = asset.type == AssetType.UPLOADED_AUDIO or mime_type.startswith("audio/")
+        valid = asset.type in {
+            AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO,
+        } or mime_type.startswith("audio/")
 
     if not valid:
         raise WorkflowError(

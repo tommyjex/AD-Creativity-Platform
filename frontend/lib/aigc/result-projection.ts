@@ -126,7 +126,6 @@ export function projectAigcModalityRunResult(
     !currentDefinition ||
     !currentNode ||
     !isModalityNode(currentNode) ||
-    currentNode.type === "audio" ||
     currentNode.config.generated_from_run_id !== runDetail.run.id ||
     typeof currentNode.config.generated_by_model_node_id !== "string" ||
     currentNode.config.generated_output_handle !== currentNode.type
@@ -200,7 +199,7 @@ function modalityProjection(
 ): AigcModalityRunResultProjection {
   const succeeded = runNode.status === "succeeded" || runNode.status === "reused";
   const resultAsset = projectedAsset ?? runNode.result.assets[0];
-  const asset = node.type === "subtitle" && !succeeded && resultAsset
+  const asset = (node.type === "subtitle" || node.type === "audio") && !succeeded && resultAsset
     ? { ...resultAsset, available: false, download_url: null }
     : resultAsset;
   const text = node.type === "text" && succeeded && runNode.result.kind === "text"

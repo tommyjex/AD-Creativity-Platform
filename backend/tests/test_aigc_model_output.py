@@ -92,6 +92,7 @@ def test_contract_requires_complete_generated_source_fields() -> None:
         "text_to_image": ("image", "image"),
         "image_to_image": ("image", "image"),
         "video_generation": ("video", "video"),
+        "audio_generation": ("audio", "audio"),
         "video_enhancement": ("video", "video"),
         "video_face_blur": ("video", "video"),
         "llm": ("text", "text"),

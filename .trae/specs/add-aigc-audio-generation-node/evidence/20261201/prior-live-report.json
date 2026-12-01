@@ -1,0 +1,73 @@
+{
+  "paid_attempts": 3,
+  "samples": [
+    {
+      "mode": "text",
+      "phase": "persist",
+      "status": "failed",
+      "request_id_digest": "f36321e23341",
+      "http_status": null,
+      "logid_digest": null,
+      "response_has_audio": true,
+      "response_uses_url": false,
+      "duration": 3.0,
+      "original_duration": 3.0,
+      "generation_ms": 35824.13,
+      "error_type": "VolcAudioError",
+      "error_phase": "persist",
+      "error_code": "audio_persist_failed",
+      "provider_code": null
+    },
+    {
+      "mode": "audio",
+      "phase": "complete",
+      "status": "succeeded",
+      "request_id_digest": "5cf01f54b98f",
+      "http_status": 200,
+      "logid_digest": "0c3543778ded",
+      "response_has_audio": true,
+      "response_uses_url": false,
+      "duration": 3.0,
+      "original_duration": 3.0,
+      "generation_ms": 13112.0,
+      "persist_ms": 1146.98,
+      "asset_id_digest": "91de52b11428",
+      "bytes": 49363,
+      "format": "mp3",
+      "decoded_duration": 3.030204,
+      "decode_ok": true,
+      "sql_reopen_ok": true,
+      "trace_refs": 2,
+      "routes": {
+        "anonymous": 401,
+        "playback": 200,
+        "download": 200,
+        "range": 206,
+        "list": 200
+      }
+    },
+    {
+      "mode": "image",
+      "phase": "generate",
+      "status": "failed",
+      "request_id_digest": "9feaa1ec61ba",
+      "error_type": "VolcAudioError",
+      "error_phase": "generate",
+      "http_status": null,
+      "error_code": "generation_timeout",
+      "provider_code": null,
+      "logid_digest": null
+    }
+  ],
+  "scope": "real provider + TOS + local SQL + product routes",
+  "tls": {
+    "events": 10,
+    "dropped": 0,
+    "retried": 0,
+    "pending": 0,
+    "generation_events": 6,
+    "persistence_events": 4,
+    "correlated": true,
+    "no_prompt_or_secret_or_url": true
+  }
+}

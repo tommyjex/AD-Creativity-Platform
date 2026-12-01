@@ -34,8 +34,6 @@ import { AigcSubtitlePreview } from "@/components/workspace/aigc/aigc-subtitle-p
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
-  DialogHeader,
   DialogTitle
 } from "@/components/ui/dialog";
 import { apiClient } from "@/lib/api-client";
@@ -44,7 +42,8 @@ import {
   isAigcRgbaImageAsset,
   getAigcAudioDownload,
   getAigcImageDownload,
-  getAigcVideoDownload
+  getAigcVideoDownload,
+  type AigcAssetDownload
 } from "@/lib/aigc/download";
 import { isSelectableMediaAsset } from "@/lib/aigc/media-assets";
 import { getAigcModalityColors } from "@/lib/aigc/modality-colors";
@@ -103,6 +102,7 @@ import type {
 import type { Asset, ReferenceAssetKind } from "@/lib/api-types";
 import {
   getAssetContentUrlById,
+  getAssetDownloadUrl,
   getSafeAssetContentUrl,
   getSafePreviewUrl
 } from "@/lib/asset-display";
@@ -286,7 +286,7 @@ function AigcFlowNodeComponent({
       : null;
   const modalityDownload =
     modalityProjection?.asset && modality === "audio"
-      ? getAigcAudioDownload(modalityProjection.asset, modalityTitle)
+      ? getAigcAudioDownload(modalityProjection.asset, modalityTitle, definition)
       : null;
   const generatedAsset =
     runNode?.result.kind === "assets" ? runNode.result.assets[0] : undefined;
@@ -304,7 +304,9 @@ function AigcFlowNodeComponent({
             resolvedDisplayName,
             definition as AigcPipelineDefinitionV2
           )
-        : null;
+        : generatedAsset?.available && data.node.type === "audio_generation"
+          ? getAigcAudioDownload(generatedAsset, resolvedDisplayName, definition)
+          : null;
   const multiTrackDownload = multiTrackProjection
     ? getAigcVideoDownload(
         multiTrackProjection.asset,
@@ -352,10 +354,14 @@ function AigcFlowNodeComponent({
           preciseEditAssetId
         )
       : null;
+  const inputImageDownloadUrl = inputAsset
+    ? getAssetDownloadUrl(inputAsset)
+    : null;
   const media =
     modality === "image" && modalityProjection
       ? {
           alt: modalityTitle,
+          download: getAigcImageDownload(displayAsset, modalityTitle, definition),
           emptyText: modalityStateText(modalityProjection, "image"),
           url:
             displayAsset?.available
@@ -367,6 +373,12 @@ function AigcFlowNodeComponent({
           alt: inputAsset
             ? assetName(inputAsset.metadata.name, inputAsset.id)
             : "图片输入",
+          download: inputAsset && inputImageDownloadUrl
+            ? {
+                filename: assetName(inputAsset.metadata.name, inputAsset.id),
+                url: inputImageDownloadUrl
+              }
+            : null,
           emptyText: !inputAssetId
             ? "选择或上传图片"
             : inputAssetQuery.isPending
@@ -605,6 +617,7 @@ function AigcFlowNodeComponent({
       ) : media ? (
         <NodeImageMedia
           alt={media.alt}
+          download={media.download}
           emptyText={media.emptyText}
           hasBbox={
             data.node.type === "image" &&
@@ -1404,6 +1417,7 @@ export const AIGC_RGBA_PREVIEW_STYLE = {
 
 export function NodeImageMedia({
   alt,
+  download = null,
   emptyText,
   hasBbox,
   rgba = false,
@@ -1411,6 +1425,7 @@ export function NodeImageMedia({
   url
 }: {
   alt: string;
+  download?: AigcAssetDownload | null;
   emptyText: string;
   hasBbox: boolean;
   rgba?: boolean;
@@ -1424,6 +1439,7 @@ export function NodeImageMedia({
   } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const previewEntryRef = useRef<HTMLDivElement>(null);
   const availableUrl = url && failedUrl !== url ? url : null;
   const surfaceActivation = useAigcNodeSurfaceActivation(() =>
     setPreviewOpen(true)
@@ -1453,6 +1469,7 @@ export function NodeImageMedia({
               setPreviewOpen(true);
             }}
             role="button"
+            ref={previewEntryRef}
             tabIndex={0}
             title="双击查看原图"
           >
@@ -1501,26 +1518,60 @@ export function NodeImageMedia({
         </p>
       ) : null}
       <Dialog onOpenChange={setPreviewOpen} open={previewOpen}>
-        <DialogContent className="grid h-[92dvh] w-[96vw] max-w-[96vw] grid-rows-[auto_minmax(0,1fr)] overflow-hidden border-slate-700 bg-slate-950 p-0 text-white sm:rounded-xl">
-          <DialogHeader className="border-b border-white/10 px-5 py-4 pr-14">
-            <DialogTitle>查看原图</DialogTitle>
-            <DialogDescription className="text-slate-300">
-              {alt}
-              {resolution ? ` · ${resolution}` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid h-full min-h-0 w-full place-items-center overflow-hidden p-4" style={rgba ? AIGC_RGBA_PREVIEW_STYLE : undefined}>
+        <DialogContent
+          aria-describedby={undefined}
+          className="nodrag nopan nowheel z-[110] block h-[100dvh] max-h-[100dvh] w-screen max-w-none overflow-hidden rounded-none border-0 bg-slate-950 p-0 text-white sm:max-h-[100dvh] sm:w-screen sm:rounded-none"
+          closeButtonClassName="h-10 w-10 border-white/15 bg-slate-950/70 text-white hover:bg-slate-800/90 hover:text-white focus-visible:ring-white/60"
+          data-testid="aigc-image-lightbox"
+          onCloseAutoFocus={(event) => {
+            if (previewEntryRef.current?.isConnected) {
+              event.preventDefault();
+              previewEntryRef.current.focus({ preventScroll: true });
+            }
+          }}
+          onPointerDown={stopAigcNodeControlEvent}
+          onDoubleClick={stopAigcNodeControlEvent}
+          onWheel={stopAigcNodeControlEvent}
+        >
+          <DialogTitle className="sr-only">查看原图</DialogTitle>
+          <div className="absolute inset-0 overflow-hidden" style={rgba ? AIGC_RGBA_PREVIEW_STYLE : undefined}>
             {availableUrl ? (
               /* Signed asset URLs must be passed through without image optimization. */
               /* eslint-disable-next-line @next/next/no-img-element */
               <img
                 alt={`${alt} 原图预览`}
-                className="block h-auto max-h-[calc(92dvh-7rem)] w-auto max-w-[calc(96vw-2rem)] object-contain"
+                className="absolute inset-0 block h-full w-full object-contain"
                 draggable={false}
                 src={availableUrl}
               />
             ) : null}
           </div>
+          {resolution ? (
+            <span className="pointer-events-none absolute left-4 top-4 max-w-[calc(100%-8rem)] rounded bg-slate-950/70 px-2 py-1 font-mono text-xs text-white backdrop-blur">
+              {resolution}
+            </span>
+          ) : null}
+          {download && availableUrl ? (
+            <a
+              aria-label="下载原图"
+              className="absolute right-16 top-4 z-10 grid h-10 w-10 place-items-center rounded-full border border-white/15 bg-slate-950/70 text-white shadow-sm backdrop-blur transition hover:bg-slate-800/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              download={download.filename}
+              href={download.url}
+              title="下载原图"
+            >
+              <Download aria-hidden="true" className="h-4 w-4" />
+            </a>
+          ) : (
+            <button
+              aria-label="下载原图"
+              className="absolute right-16 top-4 z-10 grid h-10 w-10 place-items-center rounded-full border border-white/15 bg-slate-950/70 text-white opacity-40"
+              disabled
+              title="原图暂不可下载"
+              type="button"
+            >
+              <Download aria-hidden="true" className="h-4 w-4" />
+            </button>
+          )}
         </DialogContent>
       </Dialog>
     </>
@@ -1702,7 +1753,7 @@ function resultMetadataNumber(
 }
 
 function downloadKindLabel(node: AigcV2Node): "图片" | "视频" | "音频" {
-  if (node.type === "audio") return "音频";
+  if (node.type === "audio" || node.type === "audio_generation") return "音频";
   if (
     node.type === "video" ||
     node.type === "video_generation" ||
@@ -1755,6 +1806,7 @@ function nodeSummary(node: AigcV2Node): string {
     return assetId ? `资产 ${assetId}` : "尚未选择素材";
   }
   if (node.type === "llm") return node.config.model;
+  if (node.type === "audio_generation") return `${node.config.model} · ${node.config.format.toUpperCase()} · ${node.config.sample_rate} Hz`;
   if (node.type === "video_generation") {
     const taskType =
       node.config.generation_mode === "multimodal_reference"

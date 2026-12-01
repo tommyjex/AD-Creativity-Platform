@@ -15,9 +15,10 @@ import type {
   AigcV2Node
 } from "@/lib/aigc/types";
 
-it("uses one seven-family materialization map without changing asset port modalities", () => {
+it("uses one eight-family materialization map without changing asset port modalities", () => {
   expect(AIGC_MODEL_PRIMARY_OUTPUTS).toBe(AIGC_MODEL_OUTPUT_MATERIALIZATION);
-  expect(Object.keys(AIGC_MODEL_OUTPUT_MATERIALIZATION)).toHaveLength(7);
+  expect(Object.keys(AIGC_MODEL_OUTPUT_MATERIALIZATION)).toHaveLength(8);
+  expect(AIGC_MODEL_OUTPUT_MATERIALIZATION.audio_generation).toEqual({ nodeType: "audio", outputHandle: "audio" });
   for (const [type, output] of Object.entries(AIGC_MODEL_OUTPUT_MATERIALIZATION)) {
     const portType = output.nodeType === "text" ? "text" : `${output.nodeType}_asset`;
     expect(AIGC_NODE_REGISTRY_BY_TYPE.get(type)?.outputs).toContainEqual(
@@ -29,13 +30,17 @@ it("uses one seven-family materialization map without changing asset port modali
   }
 });
 
-function fixture(type: "text" | "subtitle") {
+function fixture(type: "text" | "subtitle" | "audio") {
   const model: AigcV2Node = type === "text" ? {
     id: "model",
     type: "llm",
     config: { model: "doubao-seed-evolving", system_prompt: "", temperature: 0.7, local_prompt: "base" },
     position: { x: 0, y: 0 },
     size: { width: 240, height: 160 }
+  } : type === "audio" ? {
+    id: "model", type: "audio_generation",
+    config: { model: "seed-audio-1.0", format: "mp3", sample_rate: 44100, speech_rate: 0, loudness_rate: 0, pitch_rate: 0, local_prompt: "base" },
+    position: { x: 0, y: 0 }, size: { width: 240, height: 160 }
   } : {
     id: "model",
     type: "video_subtitle_extraction",
@@ -55,7 +60,7 @@ function fixture(type: "text" | "subtitle") {
     },
     position: { x: 320, y: 0 },
     size: { width: 240, height: 160 }
-  } as Extract<AigcV2Node, { type: "text" | "subtitle" }>;
+  } as Extract<AigcV2Node, { type: "text" | "subtitle" | "audio" }>;
   const edge: AigcEdge = {
     id: "managed-edge",
     sourceNodeId: model.id,
@@ -71,9 +76,9 @@ function fixture(type: "text" | "subtitle") {
     kind: type === "text" ? "text" : "assets",
     text: type === "text" ? "current run text" : null,
     text_digest: null,
-    assets: type === "subtitle" ? [{
+    assets: type !== "text" ? [{
       asset_id: "current-srt", ordinal: 0, available: true,
-      mime_type: "application/x-subrip", download_url: "/api/assets/current-srt/content"
+      mime_type: type === "audio" ? "audio/mpeg" : "application/x-subrip", download_url: "/api/assets/current-srt/content"
     }] : []
   };
   const runNode: AigcPipelineRunNode = {
@@ -92,7 +97,7 @@ function fixture(type: "text" | "subtitle") {
   return { model, output, edge, snapshot, current, result, runNode, detail };
 }
 
-describe.each(["text", "subtitle"] as const)("managed %s output synchronization", (type) => {
+describe.each(["text", "subtitle", "audio"] as const)("managed %s output synchronization", (type) => {
   it.each([false, true])("installs the GET graph before revision acknowledgement with dirty=%s, then PUT retains additions", async (dirty) => {
     const { snapshot, current, model } = fixture(type);
     const store = createAigcEditorStore({
@@ -123,7 +128,7 @@ describe.each(["text", "subtitle"] as const)("managed %s output synchronization"
     if (dirty) {
       store.getState().moveNode(model.id, { x: 42, y: 88 });
       store.getState().setViewport({ x: 77, y: 99, zoom: 0.7 });
-      if (model.type === "llm") {
+      if (model.type === "llm" || model.type === "audio_generation") {
         store.getState().updateNodeConfig(model.id, { ...model.config, local_prompt: "next draft" });
       } else if (model.type === "video_subtitle_extraction") {
         store.getState().updateNodeConfig(model.id, { ...model.config, local_asset_ids: { video: ["next-video"] } });
@@ -145,7 +150,7 @@ describe.each(["text", "subtitle"] as const)("managed %s output synchronization"
       if (dirty) {
         expect(store.getState().definition.viewport).toEqual({ x: 77, y: 99, zoom: 0.7 });
         expect(store.getState().definition.nodes[0].config).toMatchObject(
-          type === "text" ? { local_prompt: "next draft" } : { local_asset_ids: { video: ["next-video"] } }
+          type !== "subtitle" ? { local_prompt: "next draft" } : { local_asset_ids: { video: ["next-video"] } }
         );
       }
       // Force the post-GET PUT, even for a previously clean graph.
@@ -298,7 +303,7 @@ describe.each(["text", "subtitle"] as const)("managed %s output synchronization"
     const remote = structuredClone(current);
     const remoteOutput = remote.nodes[1];
     if (remoteOutput.type === "text") remoteOutput.config.text = "remote changed";
-    else if (remoteOutput.type === "subtitle") remoteOutput.config.asset_id = "remote changed";
+    else if (remoteOutput.type === "subtitle" || remoteOutput.type === "audio") remoteOutput.config.asset_id = "remote changed";
     store.getState().applyServerRevision({ definition: remote, revision: 2, name: "", description: "" });
     expect(store.getState().definition.edges).toHaveLength(0);
     expect(store.getState().definition.nodes.find((node) => node.id === "output")?.config).toEqual(detached?.config);
@@ -310,7 +315,7 @@ describe.each(["text", "subtitle"] as const)("managed %s output synchronization"
       definition: snapshot, entityId: "pipeline", mode: "pipeline", revision: 1, name: "", description: ""
     });
     store.getState().selectNode(model.id);
-    if (model.type === "llm") {
+    if (model.type === "llm" || model.type === "audio_generation") {
       store.getState().updateNodeConfig(model.id, { ...model.config, local_prompt: "unsaved prompt" });
     } else if (model.type === "video_subtitle_extraction") {
       store.getState().updateNodeConfig(model.id, { ...model.config, local_asset_ids: { video: ["unsaved-video"] } });
@@ -325,7 +330,7 @@ describe.each(["text", "subtitle"] as const)("managed %s output synchronization"
     expect(state.definition.nodes).toHaveLength(2);
     expect(state.definition.nodes[0]).toMatchObject({
       position: { x: 42, y: 88 },
-      config: type === "text" ? { local_prompt: "unsaved prompt" } : { local_asset_ids: { video: ["unsaved-video"] } }
+      config: type !== "subtitle" ? { local_prompt: "unsaved prompt" } : { local_asset_ids: { video: ["unsaved-video"] } }
     });
     expect(state.definition.edges).toHaveLength(1);
   });
@@ -352,7 +357,7 @@ describe.each(["text", "subtitle"] as const)("managed %s output synchronization"
       remote.nodes[1].config.generated_from_run_id = "next-run";
       remote.nodes[1].config.text = "next content";
     }
-    if (remote.nodes[1].type === "subtitle") {
+    if (remote.nodes[1].type === "subtitle" || remote.nodes[1].type === "audio") {
       remote.nodes[1].config.generated_from_run_id = "next-run";
       remote.nodes[1].config.asset_id = "next-srt";
     }

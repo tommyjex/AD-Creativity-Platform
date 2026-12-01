@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -40,6 +41,16 @@ from backend.app.services.aigc_asset_naming import (
     AigcAssetNamingContext,
     aigc_output_name_metadata,
 )
+from backend.app.services.volc_audio import (
+    AUDIO_MODEL,
+    OUTPUT_MAX_BYTES,
+    VolcAudioError,
+    VolcAudioResult,
+    audio_event,
+    decode_audio,
+    probe_audio,
+)
+from backend.app.services.video_subtitle_grounding_media import validate_public_https_url
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +190,17 @@ class AigcMultiTrackAssetInput:
     naming_context: AigcAssetNamingContext | None = None
 
 
+@dataclass(frozen=True)
+class AigcGeneratedAudioAssetInput:
+    result: VolcAudioResult
+    pipeline_id: str
+    run_id: str
+    node_id: str
+    task_id: str
+    input_asset_ids: Mapping[str, Sequence[str]]
+    naming_context: AigcAssetNamingContext | None = None
+
+
 class RemoteAssetDownloader(Protocol):
     async def fetch(
         self,
@@ -187,6 +209,49 @@ class RemoteAssetDownloader(Protocol):
         expected_mime_type: str | None = None,
     ) -> DownloadedAsset:
         """Download and validate one generated asset."""
+
+
+class GeneratedAudioDownloader:
+    """Bounded audio transfer using the existing public-HTTPS and DNS rules."""
+
+    def __init__(
+        self, *, timeout_seconds: float, max_bytes: int,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.timeout_seconds = timeout_seconds
+        self.max_bytes = max_bytes
+        self.transport = transport
+
+    async def fetch(
+        self, url: str, *, expected_mime_type: str | None = "audio/*",
+    ) -> DownloadedAsset:
+        async def validate_request(request: httpx.Request) -> None:
+            # HTTPX invokes this hook for every redirect, before sending it.
+            await validate_public_https_url(str(request.url))
+
+        async with asyncio.timeout(self.timeout_seconds):
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, transport=self.transport,
+                follow_redirects=True, max_redirects=3, trust_env=False,
+                event_hooks={"request": [validate_request]},
+            ) as client:
+                async with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    mime = _validated_response_mime_type(
+                        response.headers.get("content-type"),
+                        expected_mime_type=expected_mime_type,
+                    )
+                    length = response.headers.get("content-length")
+                    if length is not None and not 0 < int(length) <= self.max_bytes:
+                        raise ValueError("generated audio exceeds maximum size or is empty")
+                    content = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        content.extend(chunk)
+                        if len(content) > self.max_bytes:
+                            raise ValueError("generated audio exceeds maximum size")
+                    if not content:
+                        raise ValueError("generated audio response is empty")
+                    return DownloadedAsset(bytes(content), mime)
 
 
 class HttpRemoteAssetDownloader:
@@ -394,6 +459,7 @@ class AssetStorageService:
         video_enhancement_downloader: RemoteAssetDownloader | None = None,
         face_blur_downloader: RemoteAssetDownloader | None = None,
         multitrack_downloader: RemoteAssetDownloader | None = None,
+        audio_downloader: RemoteAssetDownloader | None = None,
         key_prefix: str = "projects",
         download_timeout_seconds: float = 30,
         download_max_bytes: int = 30 * 1024 * 1024,
@@ -410,6 +476,10 @@ class AssetStorageService:
         self.client = client
         self.download_timeout_seconds = download_timeout_seconds
         self.download_max_bytes = download_max_bytes
+        self.audio_downloader = audio_downloader or GeneratedAudioDownloader(
+            timeout_seconds=download_timeout_seconds,
+            max_bytes=min(download_max_bytes, OUTPUT_MAX_BYTES),
+        )
         self.video_generation_transfer_max_bytes = (
             video_generation_transfer_max_bytes
         )
@@ -1141,6 +1211,139 @@ class AssetStorageService:
                 error_type=type(exc).__name__,
             )
             raise
+
+    async def store_aigc_generated_audio(
+        self,
+        repository: Repository,
+        data: AigcGeneratedAudioAssetInput,
+    ) -> Asset:
+        """Persist validated audio and all task references before returning success."""
+        started = time.monotonic()
+        phase = "configure"
+        object_key: str | None = None
+        context = {
+            "pipeline_id": data.pipeline_id, "run_id": data.run_id,
+            "node_id": data.node_id, "task_id": data.task_id,
+            "request_id": data.result.request_id,
+            "provider_request_id": data.result.logid, "model": AUDIO_MODEL,
+        }
+        audio_event("audio.persistence", outcome="started", **context)
+        try:
+            if self.client is None:
+                raise VolcAudioError(
+                    "audio_storage_unavailable", "TOS is not configured for audio storage.",
+                    phase=phase,
+                )
+            limit = min(self.download_max_bytes, OUTPUT_MAX_BYTES)
+            result = data.result
+            if result.audio is not None and result.audio != "":
+                phase = "decode"
+                content = decode_audio(result.audio, max_bytes=limit)
+            elif result.url:
+                phase = "download"
+                async with asyncio.timeout(self.download_timeout_seconds):
+                    downloaded = await self.audio_downloader.fetch(
+                        result.url, expected_mime_type="audio/*",
+                    )
+                content = downloaded.content
+                if not content or len(content) > limit:
+                    raise ValueError("invalid audio transfer size")
+            else:
+                raise VolcAudioError(
+                    "empty_audio_result", "Audio provider returned no audio.", phase="decode",
+                )
+            phase = "inspect"
+            media = await probe_audio(content)
+            phase = "persist"
+            metadata = {
+                "origin": "aigc", "aigc_role": "output", "provider": "volc_audio",
+                "operation": "audio_generation", "model": AUDIO_MODEL,
+                "pipeline_id": data.pipeline_id, "run_id": data.run_id,
+                "node_id": data.node_id, "task_id": data.task_id,
+                "storage_provider": "tos", "format": media.container,
+                **media.metadata(),
+            }
+            for key, value in (
+                ("duration", result.duration),
+                ("original_duration", result.original_duration),
+                ("provider_request_id", result.request_id),
+                ("provider_logid", result.logid),
+                ("generation_duration_ms", result.generation_duration_ms),
+            ):
+                if value is not None:
+                    metadata[key] = value
+            if data.naming_context is not None:
+                metadata.update(aigc_output_name_metadata(
+                    data.naming_context, mime_type=media.mime_type,
+                ))
+            prepared = AssetCreate(
+                tool_asset_role=ToolAssetRole.OUTPUT,
+                type=AssetType.GENERATED_AUDIO,
+                asset_role=AssetRole.PUBLIC, status=Status.SUCCEEDED,
+                mime_type=media.mime_type, size_bytes=len(content), metadata=metadata,
+            )
+            object_key = self.generate_object_key(
+                asset_id=prepared.id, asset_type=prepared.type,
+                filename=f"generated-audio.{media.container}", mime_type=media.mime_type,
+            )
+            prepared = prepared.model_copy(update={
+                "object_key": object_key, "url": self.url_for_key(object_key),
+            })
+            references = []
+            for slot, asset_ids in data.input_asset_ids.items():
+                if slot not in {"reference_audios", "reference_images"}:
+                    raise ValueError("unsupported audio reference slot")
+                references.extend(
+                    AigcPipelineTaskAssetReference(
+                        task_id=data.task_id, direction=AigcAssetDirection.INPUT,
+                        slot=slot, ordinal=index, asset_id=asset_id,
+                    )
+                    for index, asset_id in enumerate(asset_ids)
+                )
+            references.append(AigcPipelineTaskAssetReference(
+                task_id=data.task_id, direction=AigcAssetDirection.OUTPUT,
+                slot="audio", ordinal=0, asset_id=prepared.id,
+            ))
+            # A thread cannot be canceled. Await its completion before rollback so a
+            # late upload cannot recreate an object after cancellation cleaned it up.
+            upload = asyncio.create_task(asyncio.to_thread(
+                self.client.put_object, key=object_key,
+                content=content, content_type=media.mime_type,
+            ))
+            try:
+                await asyncio.shield(upload)
+            except asyncio.CancelledError:
+                try:
+                    await upload
+                except Exception:
+                    pass
+                raise
+            asset = repository.create_aigc_output_asset(prepared, references=references)
+        except BaseException as exc:
+            if object_key is not None:
+                await self._delete_uploaded_objects([object_key])
+            canceled = isinstance(exc, asyncio.CancelledError)
+            error = exc if isinstance(exc, VolcAudioError) else VolcAudioError(
+                f"audio_{phase}_failed",
+                f"Generated audio failed during {phase}; generation was not retried.",
+                phase=phase,
+            )
+            # Only the bare exception class name leaves the process: it passes the
+            # TLS field whitelist and cannot carry URLs, object keys, prompts or keys.
+            audio_event(
+                "audio.persistence", outcome="canceled" if canceled else "failed",
+                **context, phase=error.phase, error_code=error.code,
+                error_type=type(exc).__name__,
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
+            if canceled or not isinstance(exc, Exception):
+                raise
+            raise error from None
+        audio_event(
+            "audio.persistence", outcome="succeeded", **context, phase="persist",
+            asset_id=asset.id, duration_ms=(time.monotonic() - started) * 1000,
+        )
+        return asset
 
     async def store_aigc_video_enhancement(
         self,

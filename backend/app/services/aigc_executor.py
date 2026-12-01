@@ -42,6 +42,7 @@ from backend.app.schemas import (
     AigcVideoGenerationMode,
     AssetType,
     AudioNode,
+    AudioGenerationNode,
     SubtitleNode,
     ImageNode,
     ImageToImageNode,
@@ -88,6 +89,7 @@ from backend.app.services.aigc_dag import (
     validate_aigc_dag,
 )
 from backend.app.services.aigc_gateway import (
+    AIGC_AUDIO_EXECUTOR_VERSION,
     AIGC_IMAGE_EXECUTOR_VERSION,
     AIGC_LAYER_EXECUTOR_VERSION,
     AIGC_LLM_EXECUTOR_VERSION,
@@ -185,6 +187,7 @@ STATIC_TASK_TYPES = {
     "llm": AigcTaskType.LLM,
     "text_to_image": AigcTaskType.TEXT_TO_IMAGE,
     "video_generation": AigcTaskType.VIDEO_GENERATION,
+    "audio_generation": AigcTaskType.AUDIO_GENERATION,
     "video_enhancement": AigcTaskType.VIDEO_ENHANCEMENT,
     "video_face_blur": AigcTaskType.VIDEO_FACE_BLUR,
     "video_subtitle_extraction": AigcTaskType.VIDEO_SUBTITLE_EXTRACTION,
@@ -206,10 +209,11 @@ MODALITY_ASSET_TYPES = {
         AssetType.STORYBOARD_VIDEO,
         AssetType.FINAL_VIDEO,
     },
-    AigcNodeType.AUDIO: {AssetType.UPLOADED_AUDIO},
+    AigcNodeType.AUDIO: {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO},
     AigcNodeType.SUBTITLE: {AssetType.SUBTITLE},
 }
 ORDERED_MULTI_INPUT_HANDLES = {
+    "audio_generation": {"reference_audios", "reference_images"},
     "image_to_image": {"image"},
     "video_generation": {
         "reference_images",
@@ -228,7 +232,7 @@ MULTI_TRACK_ASSET_TYPES = {
         AssetType.UPLOADED_IMAGE,
         AssetType.GENERATED_IMAGE,
     },
-    "audio": {AssetType.UPLOADED_AUDIO},
+    "audio": {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO},
     "subtitle": {AssetType.SUBTITLE},
 }
 MATERIALIZABLE_TASK_TYPES = {
@@ -237,6 +241,7 @@ MATERIALIZABLE_TASK_TYPES = {
     AigcTaskType.IMAGE_TO_IMAGE,
     AigcTaskType.LAYER_DECOMPOSITION,
     AigcTaskType.VIDEO_GENERATION,
+    AigcTaskType.AUDIO_GENERATION,
     AigcTaskType.VIDEO_ENHANCEMENT,
     AigcTaskType.VIDEO_FACE_BLUR,
     AigcTaskType.VIDEO_SUBTITLE_EXTRACTION,
@@ -260,6 +265,7 @@ class AigcPipelineRuntime:
         llm_concurrency: int = 2,
         image_concurrency: int = 2,
         video_concurrency: int = 1,
+        audio_concurrency: int = 1,
         video_enhancement_concurrency: int = 1,
         video_face_blur_concurrency: int = 1,
         video_subtitle_extraction_concurrency: int = 1,
@@ -284,6 +290,7 @@ class AigcPipelineRuntime:
         self._llm_semaphore = asyncio.Semaphore(llm_concurrency)
         self._image_semaphore = asyncio.Semaphore(image_concurrency)
         self._video_semaphore = asyncio.Semaphore(video_concurrency)
+        self._audio_semaphore = asyncio.Semaphore(audio_concurrency)
         self._video_enhancement_semaphore = asyncio.Semaphore(
             video_enhancement_concurrency
         )
@@ -829,6 +836,10 @@ class AigcPipelineRuntime:
                         if cached is not None
                         else f"pending:{edge.source_node_id}"
                     )
+                if isinstance(node, AudioGenerationNode) and edge.target_handle != "prompt":
+                    digest = self._expected_audio_reference_digest(
+                        source, edge.source_handle, node_by_id, incoming, cached_nodes,
+                    )
                 upstream.append(
                     AigcUpstreamDigest(
                         target_handle=edge.target_handle,
@@ -859,6 +870,31 @@ class AigcPipelineRuntime:
                 upstream=upstream,
             )
         return hashes
+
+    def _expected_audio_reference_digest(
+        self, source, handle, node_by_id, incoming, cached_nodes,
+    ) -> str:
+        if isinstance(source, (AudioNode, ImageNode)):
+            source_edges = incoming[source.id]
+            if source_edges:
+                edge = source_edges[0]
+                return self._expected_audio_reference_digest(
+                    node_by_id[edge.source_node_id], edge.source_handle,
+                    node_by_id, incoming, cached_nodes,
+                )
+            asset_id = source.config.asset_id or ""
+        else:
+            cached = cached_nodes.get(source.id)
+            if cached is None:
+                return f"pending:{source.id}"
+            try:
+                asset_id = str(_result_value_for_port(cached.result, handle, source.id))
+            except ValueError:
+                return f"pending:{source.id}"
+        try:
+            return self._asset_digest(asset_id)
+        except NotFoundError:
+            return f"unavailable:{asset_id}"
 
     @staticmethod
     def _input_snapshot(definition) -> dict[str, object]:
@@ -1325,6 +1361,7 @@ class AigcPipelineRuntime:
         params.pop("local_image_slots", None)
         params.pop("local_reference_slots", None)
         params.pop("local_prompt_parts", None)
+        params.pop("local_audio_slots", None)
         params.pop("auto_route", None)
         if isinstance(node, ImageToImageNode):
             operation = node.config.operation
@@ -1374,6 +1411,36 @@ class AigcPipelineRuntime:
                     "source_text_digest": _sha256(text),
                 }
             )
+        elif isinstance(node, AudioGenerationNode):
+            connected_audio = any(
+                edge.target_handle == "reference_audios" for edge in edges
+            )
+            references = (
+                [{"type": "asset", "asset_id": asset_id}
+                 for asset_id in asset_ids_by_handle["reference_audios"]]
+                if connected_audio else [
+                    slot.model_dump(mode="json", exclude={"id"})
+                    for slot in node.config.local_audio_slots
+                ]
+            )
+            params.update(
+                prompt=str(values.get("prompt") or ""),
+                audio_references=references,
+                reference_image_asset_ids=asset_ids_by_handle["reference_images"],
+            )
+            if not params["prompt"].strip():
+                raise AigcResolvedInputError("missing_prompt", "Audio text prompt is required")
+            if len(params["prompt"]) > 3000:
+                raise AigcResolvedInputError("prompt_too_long", "Audio prompt exceeds 3000 characters")
+            images = params["reference_image_asset_ids"]
+            if images and (len(images) > 1 or references):
+                raise AigcResolvedInputError(
+                    "mixed_references", "Use one image without audio or speaker references",
+                )
+            if len(references) > 3:
+                raise AigcResolvedInputError(
+                    "too_many_references", "At most three audio or speaker references are allowed",
+                )
         elif isinstance(node, VideoGenerationNode):
             params.update(
                 {
@@ -1440,7 +1507,12 @@ class AigcPipelineRuntime:
         target_ordinals: dict[str, int] = defaultdict(int)
         for edge in edges:
             source = node_by_id[edge.source_node_id]
-            if isinstance(node, LlmNode) and edge.target_handle == "image":
+            if isinstance(node, AudioGenerationNode) and edge.target_handle != "prompt":
+                asset_id = str(_result_value_for_port(
+                    run_node_by_id[source.id].result, edge.source_handle, source.id,
+                ))
+                digest = self._asset_digest(asset_id)
+            elif isinstance(node, LlmNode) and edge.target_handle == "image":
                 image_asset_id = str(params.get("input_image_asset_id") or "")
                 digest = self._asset_digest(image_asset_id)
             elif isinstance(source, TextNode) and not _node_has_upstream(
@@ -1496,6 +1568,7 @@ class AigcPipelineRuntime:
         config.pop("local_image_slots", None)
         config.pop("local_reference_slots", None)
         config.pop("local_prompt_parts", None)
+        config.pop("local_audio_slots", None)
         if (
             isinstance(node, VideoGenerationNode)
             and node.config.generation_mode
@@ -1531,6 +1604,8 @@ class AigcPipelineRuntime:
     def _local_input_digests(self, node, edges) -> list[AigcUpstreamDigest]:
         upstream = []
         for handle, value in effective_model_local_inputs(node, edges).items():
+            if isinstance(node, AudioGenerationNode) and handle == "reference_audios":
+                continue
             values = [value] if handle == "prompt" else value
             for ordinal, item in enumerate(values):
                 try:
@@ -1553,6 +1628,22 @@ class AigcPipelineRuntime:
                         ),
                     )
                 )
+        if isinstance(node, AudioGenerationNode) and not any(
+            edge.target_node_id == node.id and edge.target_handle == "reference_audios"
+            for edge in edges
+        ):
+            for ordinal, slot in enumerate(node.config.local_audio_slots):
+                if slot.type == "speaker":
+                    digest = _sha256(f"speaker:{slot.speaker}")
+                else:
+                    try:
+                        digest = self._asset_digest(slot.asset_id)
+                    except NotFoundError:
+                        digest = f"unavailable:{slot.asset_id}"
+                upstream.append(AigcUpstreamDigest(
+                    target_handle="reference_audios", source_node_id=node.id,
+                    source_handle="local:reference_audios", digest=digest, ordinal=ordinal,
+                ))
         return upstream
 
     def _resolve_multi_track_params(
@@ -2215,6 +2306,8 @@ class AigcPipelineRuntime:
             )
         )
         try:
+            if task.type == AigcTaskType.AUDIO_GENERATION:
+                semaphore = self._audio_semaphore
             async with semaphore:
                 if task.type == AigcTaskType.LAYER_CANVAS:
                     execution = _execute_layer_canvas(task)
@@ -2329,7 +2422,10 @@ class AigcPipelineRuntime:
                 error=exc.error,
                 metrics=AigcTaskMetrics(),
             )
-            if accepted and exc.retryable and task.attempt < 3:
+            if (
+                accepted and exc.retryable and task.attempt < 3
+                and task.type != AigcTaskType.AUDIO_GENERATION
+            ):
                 try:
                     retry = self.repository.create_aigc_task_attempt(
                         AigcPipelineTaskAttempt(
@@ -2531,6 +2627,8 @@ def _subtitle_asset_duration_ms(asset) -> int:
 
 
 def _executor_version(node: AigcV2Node) -> str:
+    if isinstance(node, AudioGenerationNode):
+        return AIGC_AUDIO_EXECUTOR_VERSION
     if isinstance(node, JsonParserNode):
         return "aigc-json-parser-v1"
     if isinstance(node, LlmNode):

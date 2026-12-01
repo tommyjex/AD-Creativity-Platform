@@ -38,6 +38,7 @@ import { AigcImageReferencePrompt, dismissImageReferenceMenu, type ImageReferenc
 import { AigcReferenceMediaPreview } from "./aigc-reference-media-preview";
 import { AigcVideoPromptOptimization } from "./aigc-video-prompt-optimization";
 import { createClientId } from "@/lib/client-id";
+import { AigcAudioGenerationInputs } from "./aigc-audio-generation-config";
 
 function videoReferencePort(port: string): port is VideoReferencePort {
   return port === "reference_images" || port === "reference_videos" || port === "reference_audios";
@@ -82,6 +83,20 @@ export function modelLocalInputPorts(node: AigcV2Node, edges: Parameters<typeof 
 }
 
 export function AigcModelLocalInputs({
+  node, ...props
+}: {
+  node: AigcV2Node;
+  readOnly: boolean;
+  mode: "pipeline" | "template";
+  runDetail?: AigcPipelineRunDetail;
+  compact?: boolean;
+}) {
+  return node.type === "audio_generation"
+    ? <AigcAudioGenerationInputs node={node} {...props} />
+    : <ModelLocalInputs node={node} {...props} />;
+}
+
+function ModelLocalInputs({
   node, readOnly, mode, runDetail, compact = false
 }: {
   node: AigcV2Node;
@@ -555,7 +570,7 @@ function UnifiedVideoReferences({ nodeId, context, cards, readOnly, mode }: {
             </div>;
           })}
           {!readOnly && kinds.length > 0 ? <>
-            <label className="relative flex h-14 w-14 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-white/20 text-[10px] text-muted-foreground hover:text-foreground focus-within:ring-1 focus-within:ring-primary">
+            <label className="relative flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-white/20 px-2 text-xs text-muted-foreground hover:text-foreground focus-within:ring-1 focus-within:ring-primary">
               <ImagePlus aria-hidden="true" className="size-4" />
               {uploading ? "上传中" : "上传"}
               <input aria-label="本地上传参考素材" className="sr-only" type="file" multiple
@@ -684,7 +699,7 @@ function LocalAssetPort({ nodeId, port, label, ids, limit, kind, readOnly, mode,
         </ReferenceThumbnail>;
       })}
       {!readOnly && (ids.length < limit || limit === 1) ? <>
-        <label className="relative flex h-14 w-14 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-white/20 text-[10px] text-muted-foreground hover:text-foreground focus-within:ring-1 focus-within:ring-primary">
+        <label className="relative flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-white/20 px-2 text-xs text-muted-foreground hover:text-foreground focus-within:ring-1 focus-within:ring-primary">
           <ImagePlus aria-hidden="true" className="size-4" />
           {uploading ? "上传中" : ids.length && limit === 1 ? videoCards ? "替换" : "换一张" : "上传"}
           <input aria-label={`本地上传${label}`} className="sr-only" type="file" accept={AIGC_MEDIA_ACCEPT[kind]} disabled={uploading}

@@ -63,6 +63,7 @@ import { AigcImageDimensionsField, AigcImageFormatField, AigcImageSelectField } 
 import { SEEDREAM_IMAGE_ASPECT_RATIOS, SEEDREAM_IMAGE_PRESET_SIZES } from "@/lib/aigc/image-dimensions";
 import { AigcMediaAssetDialog } from "@/components/workspace/aigc/aigc-media-asset-dialog";
 import { AigcModelConfigFloating, isModelConfigInteractiveTarget } from "@/components/workspace/aigc/aigc-model-config-floating";
+import { AigcAudioGenerationInputs, AigcAudioGenerationSettings } from "@/components/workspace/aigc/aigc-audio-generation-config";
 import { AigcModelLocalInputs } from "@/components/workspace/aigc/aigc-model-local-inputs";
 import { AigcSubtitlePreview } from "@/components/workspace/aigc/aigc-subtitle-preview";
 import { AIGC_NODE_DRAG_THRESHOLD } from "@/components/workspace/aigc/aigc-node-gesture";
@@ -1490,7 +1491,8 @@ function AigcEditorContent({
                   </Button> : null} />
                 </fieldset> : node.type === "video_generation" ? <fieldset className="min-w-0 disabled:opacity-80" disabled={!canWrite}>
                   <VideoGenerationConfig node={node} layout="footer" />
-                </fieldset> : null}
+                </fieldset> : node.type === "audio_generation" ?
+                  <AigcAudioGenerationSettings node={node} readOnly={!canWrite} /> : null}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("result"); }} type="button">查看结果</button>
                   <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("run"); }} type="button">查看运行</button>
@@ -1510,12 +1512,25 @@ function AigcEditorContent({
                     {active || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                     {active ? "运行中" : pending ? "提交中" : "生成"}
                   </Button> : null}
+                {node.type === "audio_generation" && canWrite && active && detail ? <Button
+                  className="w-full" variant="outline" size="sm" disabled={cancelRun.isPending}
+                  onClick={() => void cancelActiveRun(detail.run.id)}>取消运行</Button> : null}
+                {node.type === "audio_generation" && detail?.nodes.find((item) => item.node_id === node.id)?.error?.message ?
+                  <p role="alert" className="text-xs text-destructive">{detail.nodes.find((item) => item.node_id === node.id)?.error?.message}</p> : null}
+                {node.type === "audio_generation" && active ? <p className="text-xs text-muted-foreground">
+                  取消仅停止本地采纳结果，供应商可能继续生成和计费。
+                </p> : null}
+                {node.type === "audio_generation" && detail?.nodes.find((item) => item.node_id === node.id) ? <p role="status" className="text-xs text-muted-foreground">
+                  {nodeStatusLabel(detail.nodes.find((item) => item.node_id === node.id)!.status)}
+                </p> : null}
               </div>}
             >
               {node.type === "image_to_image" ? <div className="space-y-3">
                 <fieldset disabled={!canWrite}><SeedreamImageConfig displayName="" node={node} section="mode" /></fieldset>
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
-              </div> : node.type === "video_generation" ?
+              </div> : node.type === "audio_generation" ?
+                <AigcAudioGenerationInputs node={node} readOnly={!canWrite} mode={mode} runDetail={detail} />
+              : node.type === "video_generation" ?
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
               : <div className="space-y-4">
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} />
@@ -2068,6 +2083,9 @@ export function NodeConfig({
   }
   if (node.type === "video_generation") {
     return <VideoGenerationConfig displayName={displayName} key={node.id} node={node} />;
+  }
+  if (node.type === "audio_generation") {
+    return <AigcAudioGenerationSettings node={node} />;
   }
   if (node.type === "video_enhancement") {
     return <VideoEnhancementConfig displayName={displayName} node={node} />;
@@ -3759,6 +3777,10 @@ function ResultAsset({
       />
     );
   }
+  if (sourceNode?.type === "audio_generation" || asset.mime_type?.startsWith("audio/")) {
+    return <ModalityAsset asset={asset} definition={definition} nodeId={nodeId}
+      runDetail={runDetail} title={resultTitle} type="audio" />;
+  }
   if (isAigcVideoResult(snapshotDefinition, nodeId, asset)) {
     const projection = projectAigcVideoResult(
       snapshotDefinition,
@@ -3907,7 +3929,7 @@ function ModalityAsset({
     );
   }
   if (type === "audio") {
-    const download = getAigcAudioDownload(asset, title);
+    const download = getAigcAudioDownload(asset, title, definition);
     return (
       <div className="space-y-2">
         <AigcAudioPlayer

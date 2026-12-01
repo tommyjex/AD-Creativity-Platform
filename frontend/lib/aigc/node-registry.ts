@@ -17,6 +17,7 @@ import {
   SEEDANCE_MODELS
 } from "@/lib/seedance";
 import { AIGC_DEFAULT_VIDEO_ENHANCEMENT_CONFIG } from "@/lib/aigc/video-enhancement";
+export { AIGC_DEFAULT_AUDIO_CONFIG } from "@/lib/aigc/audio-generation-contract";
 import { AIGC_DEFAULT_VIDEO_FACE_BLUR_CONFIG } from "@/lib/aigc/video-face-blur";
 import { AIGC_DEFAULT_MULTI_TRACK_EDIT_CONFIG } from "@/lib/aigc/multitrack";
 import {
@@ -46,6 +47,7 @@ export const AIGC_EXECUTION_NODE_TYPES = [
   "text_to_image",
   "image_to_image",
   "video_generation",
+  "audio_generation",
   "video_enhancement",
   "video_face_blur",
   "video_subtitle_extraction",
@@ -174,6 +176,21 @@ const AIGC_MODEL_CONTROL_NODE_REGISTRY = [
     ],
     outputs: [port("video", "视频", "video_asset")],
     models: SEEDANCE_MODELS
+  },
+  {
+    type: "audio_generation",
+    label: "音频生成",
+    category: "model",
+    executable: true,
+    inputs: [
+      port("prompt", "提示词", "text", { required: false }),
+      port("reference_audios", "参考音频", "audio_asset", {
+        required: false, multiple: true, maxConnections: 3
+      }),
+      port("reference_images", "参考图片", "image_asset", { required: false })
+    ],
+    outputs: [port("audio", "音频", "audio_asset")],
+    models: ["seed-audio-1.0"]
   },
   {
     type: "video_enhancement",

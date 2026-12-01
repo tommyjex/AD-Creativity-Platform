@@ -43,6 +43,7 @@ class AssetType(str, Enum):
     UPLOADED_IMAGE = "uploaded_image"
     UPLOADED_VIDEO = "uploaded_video"
     UPLOADED_AUDIO = "uploaded_audio"
+    GENERATED_AUDIO = "generated_audio"
     GENERATED_IMAGE = "generated_image"
     STORYBOARD_VIDEO = "storyboard_video"
     FINAL_VIDEO = "final_video"

@@ -1,0 +1,459 @@
+{
+  "390x844": {
+    "core": {
+      "layout": {
+        "status": "PASS",
+        "title": "移动端浮层定位/无横向溢出/空白关闭/浮层可滚动",
+        "detail": {
+          "bounds": {
+            "x": 12,
+            "y": 644.625,
+            "width": 366,
+            "height": 187.375
+          },
+          "placement": "bottom",
+          "blank_click_closed": true,
+          "scroll": {
+            "scroller": "nodrag nopan nowheel absolute z-40 flex flex-col border border-[#343a43] bg-[#181b20] text-foreground shadow-xl shadow-black/40 overflow-y-auto overscroll-contain rounded-xl",
+            "before": 0,
+            "after": 367,
+            "scrollHeight": 552,
+            "clientHeight": 185
+          },
+          "overflow": {
+            "docScrollWidth": 390,
+            "docClientWidth": 390,
+            "bodyScrollWidth": 390,
+            "innerWidth": 390
+          }
+        },
+        "duration_ms": 474,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-layout.png"
+      },
+      "node_add": {
+        "status": "PASS",
+        "title": "移动端节点面板添加入口与 audio_generation 默认配置",
+        "detail": {
+          "audio_generation_nodes": 3,
+          "mobile_entry": "node-panel-drawer + canvas-context-picker"
+        },
+        "duration_ms": 5037,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-node_add.png"
+      },
+      "empty_draft": {
+        "status": "PASS",
+        "title": "空草稿保存重开",
+        "detail": {
+          "prompt_after_reopen": "",
+          "format_after_reopen": "wav"
+        },
+        "duration_ms": 8151,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-empty_draft.png"
+      },
+      "parameters": {
+        "status": "PASS",
+        "title": "MP3/WAV 默认值、采样率矩阵、语速音量音调、120 秒说明、无 duration",
+        "detail": {
+          "config": {
+            "model": "seed-audio-1.0",
+            "format": "mp3",
+            "sample_rate": 44100,
+            "speech_rate": 100,
+            "loudness_rate": -50,
+            "pitch_rate": 12,
+            "local_prompt": ""
+          },
+          "mp3_default_44100": true,
+          "mp3_matrix": [
+            "8000",
+            "16000",
+            "24000",
+            "32000",
+            "44100",
+            "48000"
+          ],
+          "legal_rate_24000_after_switch_to_wav": "24000",
+          "legal_rate_retained_as_spec": true,
+          "wav_matrix": [
+            "8000",
+            "16000",
+            "24000",
+            "32000",
+            "40000",
+            "44100",
+            "48000"
+          ],
+          "illegal_rate_reset_to_44100": true,
+          "copy_120s_and_counter": true,
+          "serialization_no_duration": true
+        },
+        "duration_ms": 8034,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-parameters.png"
+      },
+      "unified_media": {
+        "status": "PASS",
+        "title": "统一参考素材入口与 MP3/WAV/JPEG/PNG/WebP 自动识别、资产库入口",
+        "detail": {
+          "uploads": [
+            {
+              "kind": "audio",
+              "filename": "识别音频.wav",
+              "mime": "audio/wav",
+              "bytes": 128044,
+              "id": "upload-audio-1"
+            },
+            {
+              "kind": "audio",
+              "filename": "识别语音.mp3",
+              "mime": "audio/mpeg",
+              "bytes": 2062,
+              "id": "upload-audio-2"
+            },
+            {
+              "kind": "image",
+              "filename": "识别图片.png",
+              "mime": "image/png",
+              "bytes": 179,
+              "id": "upload-image-3"
+            },
+            {
+              "kind": "image",
+              "filename": "识别照片.jpg",
+              "mime": "image/jpeg",
+              "bytes": 889,
+              "id": "upload-image-4"
+            },
+            {
+              "kind": "image",
+              "filename": "识别图形.webp",
+              "mime": "image/webp",
+              "bytes": 62,
+              "id": "upload-image-5"
+            },
+            {
+              "kind": "image",
+              "filename": "图一.png",
+              "mime": "image/png",
+              "bytes": 179,
+              "id": "upload-image-6"
+            },
+            {
+              "kind": "audio",
+              "filename": "提及音频.wav",
+              "mime": "audio/wav",
+              "bytes": 128044,
+              "id": "upload-audio-7"
+            }
+          ],
+          "accept": ".mp3,.wav,.jpg,.jpeg,.png,.webp,audio/mpeg,audio/wav,audio/x-wav,image/jpeg,image/png,image/webp"
+        },
+        "duration_ms": 1345,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-unified_media.png"
+      },
+      "slots_mutex": {
+        "status": "PASS",
+        "title": "音频+音色 3 槽、图片 1 张互斥且不静默删除",
+        "detail": {
+          "audio_slots": [],
+          "reference_images": [
+            "upload-image-6"
+          ]
+        },
+        "duration_ms": 4693,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-slots_mutex.png"
+      },
+      "mentions": {
+        "status": "PASS",
+        "title": "普通/放大编辑器 @音频N、键盘选择、模拟中文 composition",
+        "detail": {
+          "composed": true
+        },
+        "duration_ms": 1589,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-mentions.png"
+      },
+      "stable_refs": {
+        "status": "PASS",
+        "title": "换序/删除/失效回退/保存重开/稳定绑定/手输原文",
+        "detail": {
+          "saved_parts": [
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "reference",
+              "key": "local:4885429c-6d99-483a-ac1b-ffc922695801",
+              "name": "音色 mention-speaker"
+            },
+            {
+              "type": "text",
+              "text": " 保存绑定"
+            }
+          ],
+          "raw_mention_kept_literal": true
+        },
+        "duration_ms": 10158,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-core-stable_refs.png"
+      }
+    },
+    "runs": {
+      "run_states": {
+        "status": "PASS",
+        "title": "mock queued/running/succeeded/failed/canceled 与取消按钮真实 aria",
+        "detail": {
+          "runs": [
+            {
+              "run": "canceled",
+              "node": "canceled"
+            },
+            {
+              "run": "failed",
+              "node": "failed"
+            },
+            {
+              "run": "failed",
+              "node": "timed_out"
+            }
+          ]
+        },
+        "duration_ms": 11676,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-runs-run_states.png"
+      },
+      "run_status_labels": {
+        "status": "PASS",
+        "title": "运行级状态徽章 + timed_out 节点级状态映射",
+        "detail": {
+          "options": [
+            "#3 · 失败 · 2026-12-01 03:15:03",
+            "#2 · 失败 · 2026-12-01 03:15:03",
+            "#1 · 已取消 · 2026-12-01 03:15:03"
+          ],
+          "run_level_enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "canceled"
+          ],
+          "node_level_timed_out": [
+            "audio-final-run-3"
+          ],
+          "note": "已完成 徽章在 history 案例（成功 run 产生后）追加验证"
+        },
+        "duration_ms": 17,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-runs-run_status_labels.png"
+      },
+      "materialize_play": {
+        "status": "PASS",
+        "title": "物化音频节点隐藏标题、播放器 nodrag、原生控件与下载字节",
+        "detail": {
+          "media_loaded": {
+            "paused": true,
+            "currentTime": 0,
+            "readyState": 4,
+            "duration": 4,
+            "src": "https://localhost:3000/api/assets/audio-final-run-4-result/content",
+            "controls": true
+          },
+          "playback": {
+            "paused": false,
+            "currentTime": 0.531657,
+            "readyState": 4,
+            "duration": 4,
+            "src": "https://localhost:3000/api/assets/audio-final-run-4-result/content",
+            "controls": true
+          },
+          "native_play_started": true,
+          "headless_clock_advanced": true,
+          "native_pause": true,
+          "headless_note": null,
+          "modal_download": {
+            "href": "/api/assets/audio-final-run-4-result/content?download=1&filename=%E9%AA%8C%E6%94%B6%E8%BE%93%E5%87%BA%E9%9F%B3%E9%A2%91.wav",
+            "filename": "验收输出音频.wav",
+            "label": "390x844-runs-modal",
+            "browser_failure": "canceled",
+            "mode": "in_page_fetch",
+            "status": 200,
+            "content_disposition": "attachment; filename*=UTF-8''%E9%AA%8C%E6%94%B6%E8%BE%93%E5%87%BA%E9%9F%B3%E9%A2%91.wav",
+            "content_type": "audio/wav",
+            "bytes_match": true,
+            "note": "Playwright 对 route.fulfill 的浏览器下载报 canceled；已用真实页面 fetch 校验同 URL 字节"
+          },
+          "model_download": {
+            "href": "/api/assets/audio-final-run-4-result/content?download=1&filename=%E9%AA%8C%E6%94%B6%E8%BE%93%E5%87%BA%E9%9F%B3%E9%A2%91.wav",
+            "filename": "验收输出音频.wav",
+            "label": "390x844-runs-model",
+            "browser_failure": "canceled",
+            "mode": "in_page_fetch",
+            "status": 200,
+            "content_disposition": "attachment; filename*=UTF-8''%E9%AA%8C%E6%94%B6%E8%BE%93%E5%87%BA%E9%9F%B3%E9%A2%91.wav",
+            "content_type": "audio/wav",
+            "bytes_match": true,
+            "note": "Playwright 对 route.fulfill 的浏览器下载报 canceled；已用真实页面 fetch 校验同 URL 字节"
+          },
+          "modal_aria": "下载音频",
+          "model_aria": "下载音频"
+        },
+        "duration_ms": 6868,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-runs-materialize_play.png"
+      },
+      "history": {
+        "status": "PASS",
+        "title": "当前/历史 Run 隔离、snapshot 不回写",
+        "detail": {
+          "run1": "audio-final-run-4",
+          "run2": "audio-final-run-5",
+          "puts_during_selection": 0,
+          "run_history_options": [
+            "#5 · 已完成 · 2026-12-01 03:15:03",
+            "#4 · 已完成 · 2026-12-01 03:15:03",
+            "#3 · 失败 · 2026-12-01 03:15:03",
+            "#2 · 失败 · 2026-12-01 03:15:03",
+            "#1 · 已取消 · 2026-12-01 03:15:03"
+          ]
+        },
+        "duration_ms": 8627,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-runs-history.png"
+      },
+      "detach_merge": {
+        "status": "PASS",
+        "title": "解除自动连线保留资产清来源、并发保存合并、409 冲突提示",
+        "detail": {
+          "detach_retained_asset": true,
+          "conflict_alert_shown": true
+        },
+        "duration_ms": 12117,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-runs-detach_merge.png"
+      }
+    },
+    "upstream": {
+      "upstream_ports": {
+        "status": "PASS",
+        "title": "text/audio/image 同端口上游优先、本地备用保留、断开恢复",
+        "detail": {
+          "edges_after_disconnect": 0
+        },
+        "duration_ms": 5888,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-upstream-upstream_ports.png"
+      },
+      "raw_mention": {
+        "status": "PASS",
+        "title": "上游场景手输 @音频N 保持原文不转结构化绑定",
+        "detail": {
+          "local_prompt": "本地备用提示词 手输 @音频3 原样保留"
+        },
+        "duration_ms": 1943,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-upstream-raw_mention.png"
+      }
+    },
+    "viewer": {
+      "viewer_readonly": {
+        "status": "PASS",
+        "title": "viewer 只读：播放下载允许、编辑上传运行禁止",
+        "detail": {
+          "mutations_blocked": [],
+          "playback": {
+            "ok": true,
+            "clockMoved": true,
+            "currentTime": 0.144918,
+            "readyState": 4,
+            "duration": 4,
+            "controls": true
+          },
+          "download": {
+            "href": "/api/assets/audio-final-run-1-result/content?download=1&filename=%E9%AA%8C%E6%94%B6%E8%BE%93%E5%87%BA%E9%9F%B3%E9%A2%91.wav",
+            "filename": "验收输出音频.wav",
+            "label": "390x844-viewer-viewer",
+            "browser_failure": "canceled",
+            "mode": "in_page_fetch",
+            "status": 200,
+            "content_disposition": "attachment; filename*=UTF-8''%E9%AA%8C%E6%94%B6%E8%BE%93%E5%87%BA%E9%9F%B3%E9%A2%91.wav",
+            "content_type": "audio/wav",
+            "bytes_match": true,
+            "note": "Playwright 对 route.fulfill 的浏览器下载报 canceled；已用真实页面 fetch 校验同 URL 字节"
+          }
+        },
+        "duration_ms": 2268,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-viewer-viewer_readonly.png"
+      },
+      "layout": {
+        "status": "PASS",
+        "title": "移动端浮层定位/无横向溢出/空白关闭/浮层可滚动",
+        "detail": {
+          "docScrollWidth": 390,
+          "docClientWidth": 390,
+          "bodyScrollWidth": 390,
+          "innerWidth": 390
+        },
+        "duration_ms": 1,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-viewer-layout.png"
+      }
+    },
+    "gestures": {
+      "gestures": {
+        "status": "PASS",
+        "title": "输出节点隐藏标题、4px 拖拽阈值、播放器 nodrag",
+        "detail": {
+          "threshold_px": 4,
+          "transform_before": "translate(480px, 120px)",
+          "transform_small": "translate(480px, 120px)",
+          "transform_drag": "translate(576px, 160px)"
+        },
+        "duration_ms": 1325,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-gestures-gestures.png"
+      },
+      "downstream": {
+        "status": "PASS",
+        "title": "下游连线：音频节点/音频生成/视频参考/多轨",
+        "detail": {
+          "edges": [
+            [
+              "audio-node-under-test",
+              "audio",
+              "audio-output",
+              "audio"
+            ],
+            [
+              "audio-node-under-test",
+              "audio",
+              "audio_generation-2d5b6615-08d9-4029-8f12-cf7f29e48f12",
+              "reference_audios"
+            ],
+            [
+              "audio-node-under-test",
+              "audio",
+              "multi_track_edit-0a6ce7e0-da06-4567-a075-afe46f0d5721",
+              "audios"
+            ],
+            [
+              "audio-node-under-test",
+              "audio",
+              "video_generation-5b55c5d9-adc6-46ab-acc0-6f8d0e119407",
+              "reference_audios"
+            ],
+            [
+              "audio-output",
+              "audio",
+              "audio-9bf8b6a1-2a68-4e0f-a8a7-d9842df7d614",
+              "audio"
+            ]
+          ]
+        },
+        "duration_ms": 11556,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-gestures-downstream.png"
+      },
+      "layout": {
+        "status": "PASS",
+        "title": "移动端浮层定位/无横向溢出/空白关闭/浮层可滚动",
+        "detail": {
+          "docScrollWidth": 390,
+          "docClientWidth": 390,
+          "bodyScrollWidth": 390,
+          "innerWidth": 390
+        },
+        "duration_ms": 1,
+        "screenshot": "/private/tmp/aigc-audio-mobile-final/screenshots/390x844-gestures-layout.png"
+      }
+    }
+  }
+}
