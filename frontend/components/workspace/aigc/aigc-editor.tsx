@@ -1471,7 +1471,13 @@ function AigcEditorContent({
           ) ? definition.nodes.filter((node) => node.id === floatingModelId).map((node) => {
             const detail = runProjection.displayRunForNode(node.id) ?? undefined;
             const active = runProjection.isNodeActive(node.id);
-            const pending = runListUnavailable || submissionPendingForNode(node.id);
+            const pending = submissionPendingForNode(node.id);
+            const blocked = active || pending || runListUnavailable;
+            const executionState = active ? "running" : pending ? "pending" :
+              runListUnavailable ? runsQuery.isError ? "unavailable" : "loading" : "idle";
+            const executionLabel = active ? "运行中" : pending ? "提交中" :
+              runListUnavailable ? runsQuery.isError ? "运行记录加载失败" : "加载运行记录…" :
+              node.type === "image_to_image" && node.config.operation === "layer_decomposition" ? "拆分" : "生成";
             return <AigcModelConfigFloating
               key={node.id}
               canvas={canvasContainerRef}
@@ -1483,11 +1489,11 @@ function AigcEditorContent({
                 {node.type === "image_to_image" ? <fieldset className="min-w-0" disabled={!canWrite}>
                   <SeedreamImageConfig displayName="" node={node} section="settings"
                     action={canWrite && mode === "pipeline" && allowExecution ?
-                  <Button className="min-h-9 w-full px-4 [@container(min-width:560px)]:min-w-[86px]" disabled={active || pending}
-                    data-testid="aigc-model-config-execute" data-execution-state={active ? "running" : pending ? "pending" : "idle"}
+                  <Button className="min-h-9 w-full px-4 [@container(min-width:560px)]:min-w-[86px]" disabled={blocked}
+                    data-testid="aigc-model-config-execute" data-execution-state={executionState}
                     onClick={() => void execute(node.id)} size="sm">
-                    {active || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                    {active ? "运行中" : pending ? "提交中" : node.config.operation === "layer_decomposition" ? "拆分" : "生成"}
+                    {active || pending || (runListUnavailable && !runsQuery.isError) ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                    {executionLabel}
                   </Button> : null} />
                 </fieldset> : node.type === "video_generation" ? <fieldset className="min-w-0 disabled:opacity-80" disabled={!canWrite}>
                   <VideoGenerationConfig node={node} layout="footer" />
@@ -1498,19 +1504,24 @@ function AigcEditorContent({
                   <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("run"); }} type="button">查看运行</button>
                 <p className="text-[11px] text-muted-foreground" role="status">
                   {active ? "运行中 · 修改仅用于下一次提交" : pending ? "正在准备运行…" :
+                    runListUnavailable ? runsQuery.isError ? "运行记录加载失败，请重试" : "正在加载运行记录…" :
                     ["invalid", "failed", "conflict"].includes(autosaveState.status) ? "配置尚未保存，请检查提示" :
                     autosaveState.dirty ? "配置正在自动保存" : "配置已保存"}
                 </p>
+                {runListUnavailable && runsQuery.isError ? <button
+                  className="text-[11px] text-primary hover:underline"
+                  disabled={runsQuery.isFetching}
+                  onClick={() => void runsQuery.refetch()} type="button">重试加载运行记录</button> : null}
                 </div>
                 {autosaveState.message && ["failed", "conflict"].includes(autosaveState.status) ?
                   <p className="text-xs text-destructive" role="alert">{autosaveState.message}</p> : null}
                 {!canWrite ? <p className="text-xs text-muted-foreground">只读模式</p> :
                   mode === "template" ? <p className="text-xs text-muted-foreground">模板不可执行，请先创建画布实例。</p> :
-                  allowExecution && node.type !== "image_to_image" ? <Button className="w-full" disabled={active || pending}
-                    data-testid="aigc-model-config-execute" data-execution-state={active ? "running" : pending ? "pending" : "idle"}
+                  allowExecution && node.type !== "image_to_image" ? <Button className="w-full" disabled={blocked}
+                    data-testid="aigc-model-config-execute" data-execution-state={executionState}
                     onClick={() => void execute(node.id)} size="sm">
-                    {active || pending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                    {active ? "运行中" : pending ? "提交中" : "生成"}
+                    {active || pending || (runListUnavailable && !runsQuery.isError) ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                    {executionLabel}
                   </Button> : null}
                 {node.type === "audio_generation" && canWrite && active && detail ? <Button
                   className="w-full" variant="outline" size="sm" disabled={cancelRun.isPending}

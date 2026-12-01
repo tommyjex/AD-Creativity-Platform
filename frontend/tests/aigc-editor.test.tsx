@@ -2892,6 +2892,9 @@ describe("AIGC editor modes", () => {
     expect(
       getNodeExecutionButton()
     ).toBeDisabled();
+    expect(screen.getByTestId("aigc-model-config-execute")).toHaveTextContent("加载运行记录");
+    expect(screen.getByTestId("aigc-model-config-execute")).toHaveAttribute("data-execution-state", "loading");
+    expect(apiMocks.createAigcRun).not.toHaveBeenCalled();
 
     await act(async () => {
       pendingRuns.resolve({
@@ -2905,6 +2908,7 @@ describe("AIGC editor modes", () => {
     await waitFor(() => {
       expect(screen.getByTestId("aigc-command-execute")).toBeEnabled();
     });
+    expect(screen.getByTestId("aigc-model-config-execute")).toHaveAttribute("data-execution-state", "idle");
     first.unmount();
 
     apiMocks.listAigcRuns.mockRejectedValue(new Error("list failed"));
@@ -2913,6 +2917,18 @@ describe("AIGC editor modes", () => {
       expect(apiMocks.listAigcRuns).toHaveBeenCalledTimes(2);
     });
     expect(screen.getByTestId("aigc-command-execute")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "选择节点 flow-b-model" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("aigc-model-config-execute")).toHaveTextContent("运行记录加载失败");
+    });
+    expect(screen.getByTestId("aigc-model-config-execute")).toBeDisabled();
+    expect(screen.getByTestId("aigc-model-config-execute")).toHaveAttribute("data-execution-state", "unavailable");
+    apiMocks.listAigcRuns.mockResolvedValue({ items: [], page: 1, page_size: 100, total: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "重试加载运行记录" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("aigc-model-config-execute")).toBeEnabled();
+    });
+    expect(apiMocks.createAigcRun).not.toHaveBeenCalled();
   });
 
   it("keeps an active detail error visible and the scope locked", async () => {
