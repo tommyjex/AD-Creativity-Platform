@@ -32,7 +32,8 @@ export function dismissImageReferenceMenu(editorId: string) {
 
 const schema = new Schema({
   nodes: {
-    doc: { content: "(text | reference)*" },
+    // Enter and paste store line breaks as text; keep them when native edits reparse the DOM.
+    doc: { content: "(text | reference)*", whitespace: "pre" },
     text: {},
     reference: {
       inline: true, atom: true, selectable: false,

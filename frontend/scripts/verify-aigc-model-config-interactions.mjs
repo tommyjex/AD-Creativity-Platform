@@ -431,6 +431,47 @@ try {
         });
       });
     }
+    if (!group || group === "prompt-whitespace") for (const type of ["image_to_image", "video_generation"]) {
+      const f = fixture(type);
+      const original = "  第一行  留空\n\n\t第二行\n   第三行  \n";
+      const config = f.entity.definition.nodes[0].config;
+      config.local_prompt = original;
+      if (type === "video_generation") config.generation_mode = "multimodal_reference";
+      await scenario(viewport, `prompt-whitespace-${type}`, f, async (page, state, check) => {
+        await check("Keep prompt whitespace after native text edits and reload", async () => {
+          const moveCaret = (editor, offset) => editor.evaluate((el, at) => {
+            el.focus();
+            document.getSelection().collapse(el.firstChild, at);
+          }, offset);
+          const savedPrompt = () => state.latest.definition.nodes[0].config.local_prompt;
+          const multiline = floating(page).getByRole("textbox", { name: "提示词", exact: true });
+          await open(page, viewport);
+          await expect(multiline).toHaveJSProperty("textContent", original);
+          await moveCaret(multiline, 2);
+          await page.keyboard.insertText("改");
+          const edited = `  改${original.slice(2)}`;
+          await expect(multiline).toHaveJSProperty("textContent", edited);
+          await expect.poll(savedPrompt).toBe(edited);
+
+          await floating(page).getByRole("button", { name: "放大模型提示词" }).click();
+          const expanded = page.getByRole("textbox", { name: "模型提示词放大编辑器" });
+          await expect(expanded).toHaveJSProperty("textContent", edited);
+          await moveCaret(expanded, 3);
+          await page.keyboard.press("Backspace");
+          await expect(expanded).toHaveJSProperty("textContent", original);
+          await page.keyboard.press("Enter");
+          const expected = `  \n${original.slice(2)}`;
+          await expect(expanded).toHaveJSProperty("textContent", expected);
+          await expect.poll(savedPrompt).toBe(expected);
+          await expanded.press("Escape");
+          await expect(multiline).toHaveJSProperty("textContent", expected);
+          await page.reload({ waitUntil: "networkidle" });
+          await stable(page);
+          await open(page, viewport);
+          await expect(multiline).toHaveJSProperty("textContent", expected);
+        });
+      });
+    }
     if (!group || group === "geometry") await scenario(viewport, "geometry", fixture("video_subtitle_extraction", [
       node("spacer", "text", 1000, 900, { text: "Geometry fixture spacer", title: null, bbox_references: [] })
     ]), async (page, state, check) => {
