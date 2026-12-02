@@ -1,5 +1,14 @@
 import type { DateTimeString } from "@/lib/api-types";
 import type {
+  Seed3DFileFormat,
+  Seed3DModel,
+  Seed3DGeometryQuality,
+  Seed3DGeometryDetail,
+  Seed3DReferenceRole,
+  Seed3DTaskMode,
+  Seed3DTextureResolution
+} from "@/lib/aigc/model3d-generation-contract";
+import type {
   SeedreamImagePresetSize,
   SeedreamImageSize
 } from "@/lib/aigc/image-dimensions";
@@ -49,6 +58,8 @@ export const AIGC_V2_NODE_TYPES = [
   "video",
   "audio",
   "subtitle",
+  "model3d",
+  "model3d_generation",
   "llm",
   "text_to_image",
   "image_to_image",
@@ -73,13 +84,14 @@ export const AIGC_MODEL_OUTPUT_MATERIALIZATION = {
   image_to_image: { nodeType: "image", outputHandle: "image" },
   video_generation: { nodeType: "video", outputHandle: "video" },
   audio_generation: { nodeType: "audio", outputHandle: "audio" },
+  model3d_generation: { nodeType: "model3d", outputHandle: "model3d" },
   video_enhancement: { nodeType: "video", outputHandle: "video" },
   video_face_blur: { nodeType: "video", outputHandle: "video" },
   video_subtitle_extraction: { nodeType: "subtitle", outputHandle: "subtitle" }
 } as const satisfies Partial<
   Record<
     AigcV2NodeType,
-    { nodeType: "text" | "image" | "video" | "audio" | "subtitle"; outputHandle: "text" | "image" | "video" | "audio" | "subtitle" }
+    { nodeType: "text" | "image" | "video" | "audio" | "subtitle" | "model3d"; outputHandle: "text" | "image" | "video" | "audio" | "subtitle" | "model3d" }
   >
 >;
 export const AIGC_MODEL_PRIMARY_OUTPUTS = AIGC_MODEL_OUTPUT_MATERIALIZATION;
@@ -89,10 +101,12 @@ export type AigcPortType =
   | "video_asset"
   | "audio_asset"
   | "subtitle_asset"
+  | "model3d_asset"
   | "layer_set"
   | "image_layer"
   | "edited_layer";
 export type AigcTaskType =
+  | "model3d_generation"
   | "llm"
   | "text_to_image"
   | "image_to_image"
@@ -392,6 +406,31 @@ export interface SubtitleConfig extends VideoInputConfig {
   generated_by_model_node_id?: string | null;
   generated_output_handle?: "subtitle" | null;
   generated_from_run_id?: string | null;
+}
+
+export interface Model3DConfig extends VideoInputConfig {
+  title: string | null;
+  generated_by_model_node_id?: string | null;
+  generated_output_handle?: "model3d" | null;
+  generated_from_run_id?: string | null;
+}
+
+export interface Model3DModeSettings {
+  geometry_quality: Seed3DGeometryQuality;
+  texture_resolution: Seed3DTextureResolution;
+  file_format: Seed3DFileFormat;
+  geometry_detail?: Seed3DGeometryDetail;
+  face?: number;
+  preserve_uv?: boolean;
+}
+
+export interface Model3DGenerationConfig extends Model3DModeSettings, ModelLocalAssetConfig<"reference_images" | "mesh_to_texture"> {
+  model: Seed3DModel;
+  task_mode?: Seed3DTaskMode;
+  mode_settings?: Partial<Record<Seed3DTaskMode, Model3DModeSettings>>;
+  // Stable edge IDs; local_asset_ids.reference_images persists local order.
+  reference_image_order?: string[];
+  reference_image_roles?: Record<string, Seed3DReferenceRole>;
 }
 
 // Per-port valid wires override local values, never concatenate them.
@@ -777,6 +816,8 @@ type AigcModelOrControlNode = Exclude<
 >;
 
 export type AigcV2Node =
+  | AigcNodeBase<"model3d", Model3DConfig>
+  | AigcNodeBase<"model3d_generation", Model3DGenerationConfig>
   | AigcNodeBase<"text", TextConfig>
   | AigcNodeBase<"image", ImageConfig>
   | AigcNodeBase<"video", VideoConfig>
@@ -968,6 +1009,12 @@ export interface AigcPipelineTaskSnapshot {
   upstream: string[];
 }
 
+export interface AigcTaskProviderState {
+  provider_task_id: string | null;
+  submission_status: "submitting" | "submitted" | "unknown";
+  last_observed_status: string | null;
+}
+
 export interface AigcPipelineTaskAttempt extends AigcPipelineTaskSnapshot {
   task_id: string;
   pipeline_id: string;
@@ -975,6 +1022,7 @@ export interface AigcPipelineTaskAttempt extends AigcPipelineTaskSnapshot {
   node_id: string;
   attempt: number;
   type: AigcTaskType;
+  provider_state?: AigcTaskProviderState | null;
   status: AigcTaskStatus;
   progress: number;
   result: AigcTaskResult;

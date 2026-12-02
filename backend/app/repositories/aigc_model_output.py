@@ -19,6 +19,7 @@ from backend.app.schemas import (
     AigcRunNodeStatus,
     AigcTaskResult,
     AudioNode,
+    Model3DNode,
     ImageNode,
     ImageToImageNode,
     LayerCanvasNode,
@@ -27,7 +28,7 @@ from backend.app.schemas import (
     VideoNode,
 )
 
-MANAGED_OUTPUT_NODES = (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode)
+MANAGED_OUTPUT_NODES = (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode, Model3DNode)
 
 
 def _is_layer_decomposition(node: object) -> TypeGuard[ImageToImageNode]:
@@ -234,7 +235,7 @@ def materialize_model_output_definition(
             node_id=managed.id,
         )
 
-    if target_type == AigcNodeType.AUDIO and any(
+    if target_type in {AigcNodeType.AUDIO, AigcNodeType.MODEL3D} and any(
         edge.source_node_id == source_node_id
         and edge.source_handle == output_handle
         for edge in edges
@@ -261,6 +262,7 @@ def materialize_model_output_definition(
         AigcNodeType.VIDEO: VideoNode,
         AigcNodeType.AUDIO: AudioNode,
         AigcNodeType.SUBTITLE: SubtitleNode,
+        AigcNodeType.MODEL3D: Model3DNode,
     }[target_type].model_validate(node_payload)
     nodes.append(created)
     _ensure_managed_edge(
@@ -335,6 +337,12 @@ def _primary_content(
             and asset.ordinal == 0
             and asset.mime_type is not None
             and (
+                (
+                    asset.metadata.get("asset_type") == "generated_model3d"
+                    or asset.metadata.get("model_format") in {
+                        "glb", "fbx", "obj", "3mf", "usd", "usdz", "stl",
+                    }
+                ) if output_handle == "model3d" else
                 asset.mime_type.lower().startswith(f"{output_handle}/")
                 if output_handle != "subtitle"
                 else asset.mime_type.lower() in {

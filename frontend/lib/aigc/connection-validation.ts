@@ -1,5 +1,6 @@
 import { connectionBreaksBboxReferences } from "@/lib/aigc/bbox-references";
 import { AIGC_NODE_REGISTRY_BY_TYPE } from "@/lib/aigc/node-registry";
+import { isSeed3DMeshEdgeInactive, seed3DMeshInputInactive } from "@/lib/aigc/model3d-generation-contract";
 import {
   isSeedreamImageInputActive,
   isSeedreamImageOutputActive,
@@ -80,6 +81,8 @@ export function getAigcConnectionValidationError(
   if (sourcePort.system_only) {
     return "system_only_output";
   }
+  if (seed3DMeshInputInactive(targetNode, targetPort.id)) return "input_not_allowed_for_mode";
+  if (targetPort.id === "mesh_to_texture" && sourceNode.type !== "model3d") return "invalid_connection";
   if (
     targetNode.type === "video_generation" &&
     !isVideoPortActive(targetPort, targetNode.config.generation_mode)
@@ -98,7 +101,7 @@ export function getAigcConnectionValidationError(
   ) {
     return "output_not_allowed_for_mode";
   }
-  if (wouldCreateCycle(source, target, edges)) {
+  if (wouldCreateCycle(source, target, edges.filter((edge) => !isSeed3DMeshEdgeInactive(edge, nodes)))) {
     return "cycle";
   }
   if (
@@ -121,7 +124,9 @@ export function getAigcConnectionValidationError(
       edge.targetNodeId === target && edge.targetHandle === targetHandle
   ).length;
   const maxConnections =
-    targetNode.type === "video_generation"
+    targetNode.type === "model3d_generation" && targetPort.id === "reference_images"
+      ? Number.POSITIVE_INFINITY // Count is a run-time constraint, not a draft constraint.
+      : targetNode.type === "video_generation"
       ? videoInputLimit(targetNode, targetPort)
       : targetNode.type === "image_to_image"
         ? seedreamImageInputLimit(targetNode, targetPort)

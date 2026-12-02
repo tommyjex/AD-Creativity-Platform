@@ -140,6 +140,9 @@ from backend.app.services.mediakit_video_ocr import (
     MediaKitVideoOcrError,
 )
 from backend.app.services.subtitles import segments_to_srt
+from backend.app.services.seed3d import Seed3DClient, Seed3DError, validate_reference_metadata
+from backend.app.schemas.seed3d import SEED3D_CONTRACT_VERSION, SEED3D_DEFAULT_MODE, SEED3D_MESH_PORT
+from backend.app.services.model3d_assets import Model3DAssetError
 from backend.app.services.volc_audio import (
     REFERENCE_MAX_BYTES,
     VolcAudioClient,
@@ -436,6 +439,7 @@ class AigcModelGateway:
         *,
         media_inspector: MediaInspector | None = None,
         audio_client_factory: Callable[[], VolcAudioClient] | None = None,
+        seed3d_client_factory: Callable[[], Seed3DClient] | None = None,
         video_timeout_seconds: float = AIGC_VIDEO_TIMEOUT_SECONDS,
         naming_timeout_seconds: float = (
             AIGC_GENERATED_MEDIA_NAMING_TIMEOUT_SECONDS
@@ -466,6 +470,7 @@ class AigcModelGateway:
         self.asset_storage = asset_storage
         self.media_inspector = media_inspector
         self.audio_client_factory = audio_client_factory or VolcAudioClient
+        self.seed3d_client_factory = seed3d_client_factory or Seed3DClient
         if video_timeout_seconds <= 0:
             raise ValueError("video_timeout_seconds must be positive")
         self.video_timeout_seconds = video_timeout_seconds
@@ -643,6 +648,9 @@ class AigcModelGateway:
                     with log_context(**context):
                         result = await self._execute_video(task)
                 executor_version = AIGC_VIDEO_EXECUTOR_VERSION
+            elif task.type == AigcTaskType.MODEL3D_GENERATION:
+                result = await self._execute_seed3d(task)
+                executor_version = SEED3D_CONTRACT_VERSION
             elif task.type == AigcTaskType.AUDIO_GENERATION:
                 with log_context(**context, attempt_id=str(task.attempt)):
                     result = await self._execute_audio(task)
@@ -668,6 +676,11 @@ class AigcModelGateway:
                         stage="dispatch",
                     )
                 )
+        except Seed3DError as exc:
+            raise AigcGatewayError(
+                AigcTaskError(code=exc.code, message=str(exc), stage=exc.stage, request_id=exc.request_id),
+                retryable=False,
+            ) from None
         except VolcAudioError as exc:
             raise AigcGatewayError(
                 AigcTaskError(
@@ -817,6 +830,165 @@ class AigcModelGateway:
             **context,
         )
         return execution
+
+    async def _execute_seed3d(self, task: AigcPipelineTaskAttempt) -> AigcTaskResult:
+        params = task.params
+        if task.provider_state is not None:
+            raise Seed3DError("submission_already_recorded", "This attempt already has a submission record; it cannot be resubmitted.", stage="submission")
+        client = self.seed3d_client_factory()
+        urls = []
+        references = []
+        input_assets = {}
+        mode = params.get("task_mode") or SEED3D_DEFAULT_MODE
+        mesh_url = None
+        expires = max(7200, client.settings.ark_seed3d_timeout_seconds + 3600)
+        if mode == SEED3D_MESH_PORT:
+            try:
+                mesh = self.repository.get_asset(params.get("mesh_asset_id") or "")
+                if (
+                    mesh.asset_role != AssetRole.PUBLIC or mesh.status != Status.SUCCEEDED
+                    or mesh.type != AssetType.GENERATED_MODEL3D
+                ):
+                    raise NotFoundError("GLB asset unavailable")
+                mesh_url = await self.asset_storage.signed_seed3d_mesh_url(mesh, expires=expires)
+            except Model3DAssetError as exc:
+                raise Seed3DError(exc.code, str(exc), stage="input_resolution") from None
+            except Exception:
+                raise Seed3DError("mesh_unavailable", "白模 GLB 不可访问或读取失败。", stage="input_resolution") from None
+            input_assets[SEED3D_MESH_PORT] = [mesh.id]
+            references.append(AigcPipelineTaskAssetReference(
+                task_id=task.task_id, direction=AigcAssetDirection.INPUT,
+                slot=SEED3D_MESH_PORT, ordinal=0, asset_id=mesh.id,
+            ))
+        ids = params.get("reference_image_asset_ids", [])
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 6:
+            raise Seed3DError("invalid_reference_count", "Seed3D requires 1 to 6 images.", stage="validation")
+        for ordinal, asset_id in enumerate(ids):
+            try:
+                asset = self.repository.get_asset(asset_id)
+            except NotFoundError:
+                raise Seed3DError("reference_unavailable", "Reference image is unavailable.", stage="input_resolution") from None
+            if (
+                asset.asset_role != AssetRole.PUBLIC or asset.status != Status.SUCCEEDED
+                or asset.type not in {AssetType.UPLOADED_IMAGE, AssetType.GENERATED_IMAGE}
+            ):
+                raise Seed3DError("reference_unavailable", "Reference image is unavailable or inaccessible.", stage="input_resolution")
+            if self.asset_storage.client is None or not asset.object_key:
+                raise Seed3DError("reference_not_stored", "Reference image requires private object storage.", stage="input_resolution")
+            if (
+                asset.size_bytes is None
+                or asset.metadata.get("width") is None
+                or asset.metadata.get("height") is None
+            ):
+                try:
+                    content = await self.asset_storage.read_asset_content(asset)
+                    if len(content) >= 30 * 1024 * 1024:
+                        raise Seed3DError("invalid_reference_size", "Each reference image must be smaller than 30 MB.", stage="validation")
+                    with Image.open(io.BytesIO(content)) as image:
+                        width, height = image.size
+                        mime_type = Image.MIME.get(image.format)
+                        image.verify()
+                    asset = asset.model_copy(update={
+                        "size_bytes": len(content), "mime_type": mime_type,
+                        "metadata": {**asset.metadata, "width": width, "height": height},
+                    })
+                except Seed3DError:
+                    raise
+                except Exception:
+                    raise Seed3DError("reference_inspection_failed", "Reference image could not be inspected.", stage="input_resolution") from None
+            validate_reference_metadata(asset)
+            urls.append(self.asset_storage.client.signed_url(
+                key=asset.object_key,
+                expires=expires,
+            ))
+            references.append(AigcPipelineTaskAssetReference(
+                task_id=task.task_id, direction=AigcAssetDirection.INPUT,
+                slot="reference_images", ordinal=ordinal, asset_id=asset.id,
+            ))
+        self.repository.add_aigc_task_assets(references)
+        input_assets["reference_images"] = ids
+
+        def canceled():
+            run = self.repository.get_aigc_run(task.run_id).run
+            return run.cancellation_requested
+
+        generated = await client.generate(
+            params, urls,
+            save_state=lambda state: self.repository.update_aigc_task_attempt(
+                task.task_id, provider_state=state,
+            ),
+            canceled=canceled,
+            context={
+                "pipeline_id": task.pipeline_id, "run_id": task.run_id,
+                "node_id": task.node_id, "task_id": task.task_id,
+            },
+            **({"mesh_url": mesh_url} if mesh_url else {}),
+        )
+        if canceled():
+            raise Seed3DError("canceled", "Seed3D task was canceled locally.", stage="cancellation")
+        state = dict(self.repository.get_aigc_task_attempt(task.task_id).provider_state or {})
+        state["last_observed_status"] = "saving"
+        self.repository.update_aigc_task_attempt(task.task_id, provider_state=state)
+        persist_context = {
+            "pipeline_id": task.pipeline_id, "run_id": task.run_id,
+            "node_id": task.node_id, "task_id": task.task_id,
+            "provider_task_id": generated.provider_task_id,
+            "request_id": generated.request_id,
+            "model": params["model"], "reference_count": len(ids),
+            "file_format": params["file_format"], "geometry_quality": params.get("geometry_quality"),
+            "texture_resolution": params.get("texture_resolution"), "task_mode": mode,
+        }
+        started = perf_counter()
+        log_event(logger, "aigc.seed3d.persistence", outcome="started", phase="persistence", **persist_context)
+        try:
+            output = await self.asset_storage.persist_generated_model3d_asset(
+                self.repository, source_url=generated.file_url,
+                model_format=params["file_format"], pipeline_id=task.pipeline_id,
+                run_id=task.run_id, node_id=task.node_id, task_id=task.task_id,
+                provider_task_id=generated.provider_task_id, model=params["model"],
+                geometry_quality=params.get("geometry_quality"),
+                texture_resolution=params.get("texture_resolution"),
+                task_mode=mode,
+                input_asset_ids=input_assets,
+                input_roles=params["reference_image_roles"], usage=generated.usage,
+                naming_context=self._asset_naming_context(task),
+            )
+        except Exception:
+            log_event(
+                logger, "aigc.seed3d.persistence", outcome="failed", phase="persistence",
+                error_code="model3d_persist_failed",
+                duration_ms=int((perf_counter() - started) * 1000), **persist_context,
+            )
+            raise Seed3DError("model3d_persist_failed", "Generated model could not be saved; the provider task ID has been retained.", stage="persistence") from None
+        state["last_observed_status"] = "succeeded"
+        self.repository.update_aigc_task_attempt(task.task_id, provider_state=state)
+        log_event(
+            logger, "aigc.seed3d.persistence", outcome="succeeded", phase="persistence",
+            duration_ms=int((perf_counter() - started) * 1000),
+            usage={
+                "completion": generated.usage.get("completion_tokens"),
+                "total": generated.usage.get("total_tokens"),
+                "geometry": generated.usage.get("completion_tokens_details", {}).get("geometry_tokens"),
+                "texture": generated.usage.get("completion_tokens_details", {}).get("texture_tokens"),
+            },
+            **persist_context,
+        )
+        visible = self.asset_storage.with_access_url(output)
+        metadata = {
+            key: output.metadata[key] for key in (
+                "model_format", "storage_format", "content_version", "sha256",
+                "preview_available", "preview_unavailable_reason", "texture_resolution",
+                "geometry_quality", "task_mode", "texture", "provider_task_id", "usage",
+            ) if key in output.metadata
+        }
+        metadata["asset_type"] = "generated_model3d"
+        return AigcTaskResult(
+            kind=AigcResultKind.ASSETS,
+            assets=[AigcResultAsset(
+                asset_id=output.id, ordinal=0, mime_type=output.mime_type,
+                download_url=visible.url, metadata=metadata,
+            )],
+        )
 
     async def _execute_audio(self, task: AigcPipelineTaskAttempt) -> AigcTaskResult:
         params = task.params

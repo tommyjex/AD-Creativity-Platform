@@ -36,6 +36,7 @@ from backend.app.schemas import (
     AssetType,
     AudioInputNode,
     AudioNode,
+    Model3DNode,
     SubtitleNode,
     CanvasLayout,
     CanvasNode,
@@ -2440,6 +2441,23 @@ class InMemoryRepository(MemorySubtitleWorkspaceRepository):
                 self._touch_project(asset.project_id)
             return self._copy(updated)
 
+    def commit_model3d_cover(
+        self, asset_id: str, *, content_version: str, render_version: str,
+        object_key: str, size_bytes: int,
+    ) -> tuple[Asset, str | None]:
+        from .model3d_cover import model3d_cover_update
+
+        with self._lock:
+            asset = self.get_asset(asset_id)
+            metadata = model3d_cover_update(
+                asset, content_version=content_version, render_version=render_version,
+                object_key=object_key, size_bytes=size_bytes,
+            )
+            if metadata is None:
+                return asset, None
+            previous = asset.metadata.get("model3d_cover_object_key")
+            return self.update_asset(asset_id, metadata=metadata), previous if isinstance(previous, str) else None
+
     def rename_asset(self, asset_id: str, *, name: str) -> Asset:
         with self._lock:
             asset = self._assets.get(asset_id)
@@ -3169,6 +3187,7 @@ class InMemoryRepository(MemorySubtitleWorkspaceRepository):
             ImageNode: "image",
             VideoNode: "video",
             AudioNode: "audio",
+            Model3DNode: "model3d",
             SubtitleNode: "subtitle",
         }
         references = [

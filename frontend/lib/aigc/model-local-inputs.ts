@@ -6,6 +6,7 @@ export const AIGC_LOCAL_ASSET_PORTS: Record<string, Readonly<Record<string, numb
   image_to_image: { image: 10, edit_image: 1 },
   // Audio assets/speakers live in local_audio_slots; limits are run-time checks.
   audio_generation: { reference_images: Number.POSITIVE_INFINITY },
+  model3d_generation: { reference_images: Number.POSITIVE_INFINITY, mesh_to_texture: 1 },
   video_generation: {
     first_frame: 1, last_frame: 1, reference_images: 30,
     reference_videos: 10, reference_audios: 10

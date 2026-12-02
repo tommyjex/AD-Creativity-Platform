@@ -89,6 +89,7 @@ def test_contract_requires_complete_generated_source_fields() -> None:
         node_type.value: (target.value, handle)
         for node_type, (target, handle) in AIGC_MODEL_PRIMARY_OUTPUTS.items()
     } == {
+        "model3d_generation": ("model3d", "model3d"),
         "text_to_image": ("image", "image"),
         "image_to_image": ("image", "image"),
         "video_generation": ("video", "video"),

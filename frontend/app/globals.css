@@ -38,6 +38,9 @@
     --aigc-modality-audio: #db2777;
     --aigc-modality-audio-light: #fdf2f8;
     --aigc-modality-audio-border: var(--aigc-modality-audio);
+    --aigc-modality-model3d: #0891b2;
+    --aigc-modality-model3d-light: #ecfeff;
+    --aigc-modality-model3d-border: var(--aigc-modality-model3d);
     --radius: 0.75rem;
     --font-sans: "Aptos", "SF Pro Text", "HarmonyOS Sans SC", "PingFang SC", sans-serif;
     --font-mono: "SF Mono", "Cascadia Code", "JetBrains Mono", monospace;

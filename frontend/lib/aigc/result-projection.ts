@@ -1,4 +1,5 @@
 import { migrateAigcRunSnapshotV2 } from "@/lib/aigc/definition-migration";
+import { isModel3DAsset } from "@/lib/aigc/model3d-generation-contract";
 import {
   AIGC_MODEL_PRIMARY_OUTPUTS,
   type AigcEditedLayer,
@@ -15,7 +16,7 @@ import {
   type AigcVideoFaceBlurMaskStrength
 } from "@/lib/aigc/types";
 
-type AigcModality = "audio" | "image" | "text" | "video" | "subtitle";
+type AigcModality = "audio" | "image" | "text" | "video" | "subtitle" | "model3d";
 
 export interface AigcModalityRunResultProjection {
   asset: AigcResultAsset | undefined;
@@ -177,7 +178,7 @@ export function projectAigcModalityRunResult(
           ["application/x-subrip", "application/srt", "text/srt"].includes(
             asset.mime_type?.split(";", 1)[0].trim().toLowerCase() ?? ""
           )
-        : asset.mime_type
+        : mapping.outputHandle === "model3d" ? isModel3DAsset(asset) : asset.mime_type
         ?.trim()
         .toLowerCase()
         .startsWith(`${mapping.outputHandle}/`))
@@ -199,7 +200,7 @@ function modalityProjection(
 ): AigcModalityRunResultProjection {
   const succeeded = runNode.status === "succeeded" || runNode.status === "reused";
   const resultAsset = projectedAsset ?? runNode.result.assets[0];
-  const asset = (node.type === "subtitle" || node.type === "audio") && !succeeded && resultAsset
+  const asset = (node.type === "subtitle" || node.type === "audio" || node.type === "model3d") && !succeeded && resultAsset
     ? { ...resultAsset, available: false, download_url: null }
     : resultAsset;
   const text = node.type === "text" && succeeded && runNode.result.kind === "text"
@@ -532,7 +533,8 @@ function isModalityNode(
     node.type === "image" ||
     node.type === "video" ||
     node.type === "audio" ||
-    node.type === "subtitle"
+    node.type === "subtitle" ||
+    node.type === "model3d"
   );
 }
 
@@ -546,7 +548,8 @@ function modalityResultTitle(
     image: "图片节点",
     text: "文本节点",
     video: "视频节点",
-    subtitle: "字幕节点"
+    subtitle: "字幕节点",
+    model3d: "3D 模型节点"
   }[node.type];
   const peers = nodes.filter((candidate) => candidate.type === node.type);
   return peers.length <= 1

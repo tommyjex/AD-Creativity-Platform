@@ -217,6 +217,8 @@ def _apply_additive_migrations(bind: Engine) -> None:
     _migrate_subtitle_translation(bind)
     _expand_pipeline_task_type(bind)
     _add_aigc_error_columns(bind)
+    _add_aigc_provider_state(bind)
+    _expand_model3d_asset_type(bind)
 
     inspector = inspect(bind)
     pipeline_columns = {
@@ -477,6 +479,32 @@ def _migrate_subtitle_translation(bind: Engine) -> None:
     if bind.dialect.name == "mysql" and length is not None and length < 32:
         with bind.begin() as connection:
             connection.execute(text("ALTER TABLE tool_tasks MODIFY COLUMN type VARCHAR(32) NOT NULL"))
+
+
+def _add_aigc_provider_state(bind: Engine) -> None:
+    columns = {column["name"] for column in inspect(bind).get_columns("pipeline_tasks")}
+    if "provider_state" not in columns:
+        with bind.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE pipeline_tasks ADD COLUMN provider_state JSON NULL")
+            )
+
+
+def _expand_model3d_asset_type(bind: Engine) -> None:
+    if bind.dialect.name != "mysql":
+        return
+    column = next(
+        (item for item in inspect(bind).get_columns("assets") if item["name"] == "type"),
+        None,
+    )
+    if column is None:
+        return
+    length = getattr(column["type"], "length", None)
+    if length is not None and length < 32:
+        with bind.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE assets MODIFY COLUMN type VARCHAR(32) NOT NULL"
+            ))
 
 
 def _expand_pipeline_task_type(bind: Engine) -> None:

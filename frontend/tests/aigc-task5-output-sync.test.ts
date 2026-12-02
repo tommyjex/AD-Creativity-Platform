@@ -15,9 +15,9 @@ import type {
   AigcV2Node
 } from "@/lib/aigc/types";
 
-it("uses one eight-family materialization map without changing asset port modalities", () => {
+it("uses one nine-family materialization map without changing asset port modalities", () => {
   expect(AIGC_MODEL_PRIMARY_OUTPUTS).toBe(AIGC_MODEL_OUTPUT_MATERIALIZATION);
-  expect(Object.keys(AIGC_MODEL_OUTPUT_MATERIALIZATION)).toHaveLength(8);
+  expect(Object.keys(AIGC_MODEL_OUTPUT_MATERIALIZATION)).toHaveLength(9);
   expect(AIGC_MODEL_OUTPUT_MATERIALIZATION.audio_generation).toEqual({ nodeType: "audio", outputHandle: "audio" });
   for (const [type, output] of Object.entries(AIGC_MODEL_OUTPUT_MATERIALIZATION)) {
     const portType = output.nodeType === "text" ? "text" : `${output.nodeType}_asset`;

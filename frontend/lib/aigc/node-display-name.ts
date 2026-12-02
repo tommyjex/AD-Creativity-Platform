@@ -5,7 +5,8 @@ const MODALITY_NODE_BASE_NAMES = {
   text: "文本节点",
   image: "图片节点",
   video: "视频节点",
-  audio: "音频节点"
+  audio: "音频节点",
+  model3d: "3D 模型节点"
 } as const;
 
 export interface AigcNodeDisplayName {

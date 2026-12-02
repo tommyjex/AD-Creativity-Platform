@@ -750,7 +750,7 @@ class AssetORM(Base):
         enum_column(ToolAssetRole),
         nullable=True,
     )
-    type: Mapped[AssetType] = mapped_column(enum_column(AssetType), nullable=False)
+    type: Mapped[AssetType] = mapped_column(enum_column(AssetType, length=32), nullable=False)
     category: Mapped[Optional[AssetCategory]] = mapped_column(
         enum_column(AssetCategory),
         nullable=True,
@@ -1020,6 +1020,7 @@ class AigcPipelineTaskORM(Base):
         JSON, nullable=False, default=dict
     )
     upstream_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    provider_state: Mapped[Optional[dict[str, object]]] = mapped_column(JSON, nullable=True)
     result_json: Mapped[dict[str, object]] = mapped_column(
         JSON, nullable=False, default=dict
     )

@@ -126,7 +126,10 @@ from backend.app.services.aigc_asset_naming import (
     aigc_node_display_name,
     build_aigc_download_filename,
 )
-from backend.app.services.assets import AssetStorageService, StoredAssetInput
+from backend.app.services.assets import (
+    AssetStorageService, StoredAssetInput, require_model3d_asset, MODEL3D_RENDER_VERSION,
+)
+from backend.app.services.model3d_assets import MIME_TYPES as MODEL3D_MIME_TYPES
 from backend.app.services.auth import SessionPrincipal
 from backend.app.services.background import BackgroundTaskRunner
 from backend.app.services.composer import (
@@ -1281,6 +1284,21 @@ async def get_asset_content(
             "asset not found",
         )
 
+    if asset.type == AssetType.GENERATED_MODEL3D:
+        requested_version = request.query_params.get("content_version")
+        if requested_version is not None and requested_version != asset.metadata.get("content_version"):
+            raise HTTPException(409, "Model content version does not match")
+    return await _serve_asset_content(
+        asset, request, download=download, filename=filename,
+        repository=repository, asset_storage=asset_storage,
+    )
+
+
+async def _serve_asset_content(
+    asset: Asset, request: Request, *, download: bool, filename: str | None,
+    repository: Repository, asset_storage: AssetStorageService,
+    cache_control: str | None = None,
+):
     access_url = asset_storage.signed_access_url(asset)
     if not access_url:
         raise _http_error(
@@ -1289,6 +1307,8 @@ async def get_asset_content(
             "asset content is not available",
         )
 
+    if asset_storage.client is None and asset.type == AssetType.GENERATED_MODEL3D:
+        raise HTTPException(404, "Model content is unavailable")
     if asset_storage.client is None and not download:
         return RedirectResponse(access_url)
 
@@ -1312,7 +1332,12 @@ async def get_asset_content(
             "asset content could not be loaded",
         ) from exc
 
-    headers = {"Cache-Control": "private, max-age=300"}
+    headers = {
+        "Cache-Control": cache_control or (
+            "private, no-store" if asset.type == AssetType.GENERATED_MODEL3D else "private, max-age=300"
+        ),
+        "X-Content-Type-Options": "nosniff",
+    }
     if content_type:
         headers["Content-Type"] = content_type
     if download:
@@ -1346,6 +1371,48 @@ async def get_asset_content(
         stream_content(),
         status_code=upstream.status_code,
         headers=headers,
+    )
+
+
+@router.get("/assets/{asset_id}/model3d-cover", tags=["assets"])
+@router.get("/assets/{asset_id}/model3d-archive", tags=["assets"])
+@router.get("/assets/{asset_id}/model3d-preview", tags=["assets"])
+async def get_model3d_derived_content(
+    asset_id: str,
+    request: Request,
+    repository: Repository = Depends(get_repository),
+    asset_storage: AssetStorageService = Depends(get_asset_storage_service),
+):
+    try:
+        asset = repository.get_asset(asset_id)
+        require_model3d_asset(asset)
+    except NotFoundError:
+        raise HTTPException(404, "3D asset not found") from None
+    role = request.url.path.rsplit("-", 1)[-1]
+    version = request.query_params.get("content_version")
+    if version is not None and version != asset.metadata.get("content_version"):
+        raise HTTPException(409, "Model content version does not match")
+    key = asset.metadata.get(f"model3d_{role}_object_key")
+    if role == "cover" and (
+        asset.metadata.get("model3d_cover_content_version") != asset.metadata.get("content_version")
+        or asset.metadata.get("model3d_cover_render_version") != MODEL3D_RENDER_VERSION
+        or request.query_params.get("render_version", MODEL3D_RENDER_VERSION) != MODEL3D_RENDER_VERSION
+    ):
+        key = None
+    if role == "preview" and not asset.metadata.get("preview_available"):
+        key = None
+    if not isinstance(key, str) or not key:
+        raise HTTPException(404, "Model derivative is unavailable")
+    storage_format = {"cover": "webp", "archive": "zip", "preview": "glb"}[role]
+    derived = asset.model_copy(update={
+        "object_key": key,
+        "mime_type": "image/webp" if role == "cover" else MODEL3D_MIME_TYPES[storage_format],
+        "metadata": {**asset.metadata, "storage_format": storage_format},
+    })
+    return await _serve_asset_content(
+        derived, request, download=role == "archive", filename=None,
+        repository=repository, asset_storage=asset_storage,
+        cache_control="private, max-age=300, must-revalidate" if role == "cover" and version else None,
     )
 
 
@@ -1778,10 +1845,8 @@ def delete_tool_asset(
     asset_storage: AssetStorageService = Depends(get_asset_storage_service),
 ) -> None:
     try:
-        asset = repository.get_asset(asset_id)
         deleted = repository.delete_tool_asset(asset_id)
-        asset_storage.delete_asset_objects(asset)
-        assert deleted.id == asset.id
+        asset_storage.delete_asset_objects(deleted)
     except NotFoundError as exc:
         raise _http_error(
             status.HTTP_404_NOT_FOUND,
@@ -2041,6 +2106,14 @@ def _asset_download_filename(
     preferred: str | None = None,
     repository: Repository | None = None,
 ) -> str:
+    if asset.type == AssetType.GENERATED_MODEL3D:
+        metadata_name = asset.metadata.get("name")
+        return build_aigc_download_filename(
+            basename=preferred or (metadata_name if isinstance(metadata_name, str) else None) or asset.id,
+            mime_type=asset.mime_type or MODEL3D_MIME_TYPES.get(
+                asset.metadata.get("storage_format"), "application/zip",
+            ),
+        )
     metadata_name = asset.metadata.get("name")
     name_scheme = asset.metadata.get("name_scheme")
     if (

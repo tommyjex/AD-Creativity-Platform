@@ -2,6 +2,7 @@
 
 import {
   AudioLines,
+  Box,
   Check,
   ImageIcon,
   Search,
@@ -23,6 +24,9 @@ import type { MediaCompatibility } from "@/lib/aigc/media-validation";
 import { getSelectableMediaAssetKind } from "@/lib/aigc/media-assets";
 import { getSafeLastFrameUrl, getSafePreviewUrl } from "@/lib/asset-display";
 import { cn } from "@/lib/utils";
+import { isModel3DAsset } from "@/lib/aigc/model3d-generation-contract";
+import { model3DLibrarySource } from "@/lib/aigc/model3d-assets";
+import { AigcModel3DPreview } from "./aigc-model3d-preview";
 
 const ASSETS_PER_PAGE = 24;
 
@@ -34,24 +38,27 @@ export function AigcMediaAssetDialog({
   label,
   getCompatibility,
   onSelect,
+  onSelectMany,
   compact = false
 }: {
   assets: Asset[];
   currentAssetId: string | null;
   isLoading: boolean;
-  kind: ReferenceAssetKind | "media";
+  kind: ReferenceAssetKind | "media" | "model3d";
   label: string;
   getCompatibility?: (asset: Asset) => MediaCompatibility;
-  onSelect: (assetId: string) => void;
   compact?: boolean;
-}) {
+} & (
+  | { onSelect: (assetId: string) => void; onSelectMany?: never }
+  | { onSelect?: never; onSelectMany: (assetIds: string[]) => void }
+)) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [pendingAssetId, setPendingAssetId] = useState<string | null>(null);
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
   const scrollArea = useRef<HTMLDivElement>(null);
   const currentAsset = assets.find((asset) => asset.id === currentAssetId);
-  const pendingAsset = assets.find((asset) => asset.id === pendingAssetId);
+  const pendingAsset = assets.find((asset) => asset.id === pendingIds[0]);
   const pendingCompatibility = pendingAsset && getCompatibility
     ? getCompatibility(pendingAsset)
     : null;
@@ -83,17 +90,18 @@ export function AigcMediaAssetDialog({
   function changeOpen(nextOpen: boolean) {
     setOpen(nextOpen);
     if (nextOpen) {
-      setPendingAssetId(currentAsset?.id ?? null);
+      setPendingIds(!onSelectMany && currentAsset ? [currentAsset.id] : []);
       setQuery("");
       setPage(1);
       return;
     }
-    setPendingAssetId(null);
+    setPendingIds([]);
   }
 
   function confirmSelection() {
-    if (!pendingAssetId) return;
-    onSelect(pendingAssetId);
+    if (!pendingIds.length) return;
+    if (onSelectMany) onSelectMany(pendingIds);
+    else onSelect(pendingIds[0]);
     changeOpen(false);
   }
 
@@ -162,7 +170,7 @@ export function AigcMediaAssetDialog({
             {filteredAssets.length > 0 ? (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {pageAssets.map((asset) => {
-                  const selected = pendingAssetId === asset.id;
+                  const selected = pendingIds.includes(asset.id);
                   const compatibility = getCompatibility?.(asset);
                   const incompatible = compatibility?.state === "incompatible";
                   return (
@@ -178,7 +186,8 @@ export function AigcMediaAssetDialog({
                           : "border-border"
                       )}
                       key={asset.id}
-                      onClick={() => setPendingAssetId(asset.id)}
+                      onClick={() => setPendingIds((ids) => !onSelectMany ? [asset.id] :
+                        ids.includes(asset.id) ? ids.filter((id) => id !== asset.id) : [...ids, asset.id])}
                       type="button"
                     >
                       <MediaAssetPreview asset={asset} kind={kind === "media" ? getSelectableMediaAssetKind(asset) ?? "image" : kind} />
@@ -270,7 +279,7 @@ export function AigcMediaAssetDialog({
               </nav>
             ) : null}
             <div className="min-w-0 text-left text-xs text-muted-foreground">
-              {pendingAsset ? (
+              {onSelectMany ? `已选择 ${pendingIds.length} 张图片` : pendingAsset ? (
                 <span className="block max-w-80 truncate">
                   已选择：{mediaAssetName(pendingAsset)}
                 </span>
@@ -288,7 +297,7 @@ export function AigcMediaAssetDialog({
               </Button>
               <Button
                 disabled={
-                  !pendingAssetId ||
+                  !pendingIds.length ||
                   pendingCompatibility?.state === "incompatible"
                 }
                 onClick={confirmSelection}
@@ -309,9 +318,13 @@ function MediaAssetPreview({
   kind
 }: {
   asset: Asset;
-  kind: ReferenceAssetKind;
+  kind: ReferenceAssetKind | "model3d";
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (kind === "model3d") {
+    return <div className="aspect-video"><AigcModel3DPreview source={model3DLibrarySource(asset)}
+      visible autoThumbnail={false} /></div>;
+  }
   const previewUrl = kind === "video" ? getSafeLastFrameUrl(asset)
     : kind === "image" ? getSafePreviewUrl(asset) : null;
   return (
@@ -351,9 +364,10 @@ function MediaKindIcon({
   kind
 }: {
   className?: string;
-  kind: ReferenceAssetKind;
+  kind: ReferenceAssetKind | "model3d";
 }) {
   if (kind === "image") return <ImageIcon className={className} />;
+  if (kind === "model3d") return <Box className={className} />;
   if (kind === "audio") return <AudioLines className={className} />;
   return <Video className={className} />;
 }
@@ -401,13 +415,15 @@ function mediaAssetMetrics(asset: Asset): string[] {
   return values;
 }
 
-function mediaKindLabel(kind: ReferenceAssetKind): string {
+function mediaKindLabel(kind: ReferenceAssetKind | "model3d"): string {
+  if (kind === "model3d") return "3D 模型";
   if (kind === "image") return "图片";
   if (kind === "audio") return "音频";
   return "视频";
 }
 
 function mediaKindLabelFromAsset(asset: Asset): string {
+  if (isModel3DAsset(asset)) return `3D 模型 · ${String(asset.metadata.model_format ?? "").toUpperCase()}`;
   if (asset.mime_type?.startsWith("image/")) return "图片";
   if (asset.mime_type?.startsWith("audio/")) return "音频";
   return "视频";

@@ -19,6 +19,15 @@ describe("authentication API contract", () => {
   afterEach(() => {
     setClientPermissionSubject(null);
   });
+  it("allows viewer read-only 3D manifests but blocks cover writes before fetch", async () => {
+    setClientPermissionSubject({ ...user, role: "viewer" });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ items: [] }));
+    const api = createApiClient({ baseUrl: "http://backend.local", fetcher });
+    await expect(api.getAigcModel3DPreviews("pipeline", ["asset"])).resolves.toEqual({ items: [] });
+    await expect(api.uploadAigcModel3DCover("pipeline", "asset", "v1", new Blob(["webp"]), "neutral-room-v1"))
+      .rejects.toMatchObject({ status: 403 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
 
   it("uses the specified auth endpoints and same-origin credentials", async () => {
     const fetcher = vi.fn<typeof fetch>(async (input) => {

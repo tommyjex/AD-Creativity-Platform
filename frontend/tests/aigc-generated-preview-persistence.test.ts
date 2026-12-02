@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectAigcModalityRunResult } from "@/lib/aigc/result-projection";
 import { createAigcRunProjection, selectAigcProjectionRunIds } from "@/lib/aigc/run-scope";
+import { AIGC_DEFAULT_MODEL3D_CONFIG } from "@/lib/aigc/model3d-generation-contract";
 import type {
   AigcPipelineDefinitionV2,
   AigcPipelineRunDetail,
@@ -8,7 +9,7 @@ import type {
   AigcV2Node
 } from "@/lib/aigc/types";
 
-function fixture(modality: "image" | "video" | "audio" | "text" | "subtitle") {
+function fixture(modality: "image" | "video" | "audio" | "text" | "subtitle" | "model3d") {
   const base = { position: { x: 0, y: 0 }, size: { width: 240, height: 180 } };
   const producer: AigcV2Node = modality === "image" ? {
     ...base, id: "producer", type: "text_to_image",
@@ -23,6 +24,8 @@ function fixture(modality: "image" | "video" | "audio" | "text" | "subtitle") {
   } : modality === "text" ? {
     ...base, id: "producer", type: "llm",
     config: { model: "doubao-seed-evolving", system_prompt: "", temperature: 0.7 }
+  } : modality === "model3d" ? {
+    ...base, id: "producer", type: "model3d_generation", config: AIGC_DEFAULT_MODEL3D_CONFIG
   } : {
     ...base, id: "producer", type: "video_subtitle_extraction",
     config: { mode: "Subtitle", local_asset_ids: { video: ["input-video"] } }
@@ -63,7 +66,8 @@ function fixture(modality: "image" | "video" | "audio" | "text" | "subtitle") {
         kind: modality === "text" ? "text" : "assets", text: modality === "text" ? "generated text" : null,
         text_digest: null, assets: modality === "text" ? [] : [{
           asset_id: "saved-asset", ordinal: 0, available: true, download_url: "/api/assets/saved-asset/content",
-          mime_type: modality === "subtitle" ? "application/x-subrip" : modality === "audio" ? "audio/mpeg" : `${modality}/${modality === "image" ? "png" : "mp4"}`
+          metadata: modality === "model3d" ? { asset_type: "generated_model3d", model_format: "obj" } : {},
+          mime_type: modality === "model3d" ? "application/zip" : modality === "subtitle" ? "application/x-subrip" : modality === "audio" ? "audio/mpeg" : `${modality}/${modality === "image" ? "png" : "mp4"}`
         }]
       }
     }]
@@ -76,7 +80,7 @@ function fixture(modality: "image" | "video" | "audio" | "text" | "subtitle") {
   return { current, origin, later };
 }
 
-describe.each(["image", "video", "audio", "text", "subtitle"] as const)(
+describe.each(["image", "video", "audio", "text", "subtitle", "model3d"] as const)(
   "previous generated %s preview",
   (modality) => {
     it.each(["queued", "running", "succeeded", "failed", "canceled"] as const)(

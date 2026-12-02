@@ -7,12 +7,15 @@ import os
 import re
 import tempfile
 import time
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 from typing import BinaryIO, Protocol
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
+from uuid import uuid4
 
 import httpx
 from PIL import Image, UnidentifiedImageError
@@ -51,8 +54,20 @@ from backend.app.services.volc_audio import (
     probe_audio,
 )
 from backend.app.services.video_subtitle_grounding_media import validate_public_https_url
+from backend.app.services.model3d_assets import (
+    MIME_TYPES as MODEL3D_MIME_TYPES,
+    Model3DAssetError,
+    Model3DLimits,
+    download_model3d,
+    model3d_event,
+    drain_model3d_worker,
+    validate_glb,
+)
+from backend.app.schemas.model3d_preview import Model3DPreviewItem
+from backend.app.schemas.seed3d import SEED3D_DEFAULT_MODE, SEED3D_MESH_PORT
 
 logger = logging.getLogger(__name__)
+MODEL3D_RENDER_VERSION = "neutral-room-v1"
 
 
 class ObjectStorageClient(Protocol):
@@ -410,6 +425,26 @@ class TosObjectStorageClient:
                     close()
                     break
 
+    def read_bounded_object_to_file(self, *, key: str, path: Path, max_bytes: int) -> None:
+        response = self._client.get_object(bucket=self._bucket, key=key)
+        try:
+            size = 0
+            with path.open("wb") as output:
+                while chunk := response.read(1024 * 1024):
+                    size += len(chunk)
+                    if size >= max_bytes:
+                        raise Model3DAssetError("mesh_size_limit", "白模 GLB 必须小于 200 MB。")
+                    output.write(chunk)
+        finally:
+            for candidate in (response, getattr(response, "content", None), getattr(response, "resp", None)):
+                close = getattr(candidate, "close", None)
+                if callable(close):
+                    close()
+                    break
+
+    def object_size(self, *, key: str) -> int:
+        return self._client.head_object(bucket=self._bucket, key=key).content_length
+
     def signed_url(self, *, key: str, expires: int = 3600) -> str:
         import tos
 
@@ -470,10 +505,15 @@ class AssetStorageService:
         face_blur_transfer_max_bytes: int | None = None,
         multitrack_transfer_timeout_seconds: float | None = None,
         multitrack_transfer_max_bytes: int | None = None,
+        model3d_limits: Model3DLimits | None = None,
+        model3d_download_timeout_seconds: float = 300,
     ) -> None:
         self.bucket = bucket
         self.public_endpoint = public_endpoint
         self.client = client
+        self.model3d_limits = model3d_limits or Model3DLimits()
+        self.model3d_download_timeout_seconds = model3d_download_timeout_seconds
+        self._model3d_cover_locks = tuple(threading.Lock() for _ in range(64))
         self.download_timeout_seconds = download_timeout_seconds
         self.download_max_bytes = download_max_bytes
         self.audio_downloader = audio_downloader or GeneratedAudioDownloader(
@@ -584,6 +624,11 @@ class AssetStorageService:
             bucket=bucket,
             public_endpoint=settings.tos_public_endpoint,
             client=client,
+            model3d_limits=Model3DLimits(
+                max_file_bytes=getattr(settings, "model3d_max_file_bytes", 512 * 1024 * 1024),
+                max_expanded_bytes=getattr(settings, "model3d_max_expanded_bytes", 2 * 1024 * 1024 * 1024),
+                max_entries=getattr(settings, "model3d_max_entries", 2048),
+            ),
             download_timeout_seconds=settings.asset_download_timeout_seconds,
             download_max_bytes=settings.asset_download_max_bytes,
             video_generation_transfer_max_bytes=(
@@ -779,6 +824,14 @@ class AssetStorageService:
 
     def with_access_url(self, asset: Asset) -> Asset:
         metadata = dict(asset.metadata)
+        for key in ("model3d_archive_object_key", "model3d_preview_object_key", "model3d_cover_object_key"):
+            metadata.pop(key, None)
+        if asset.type == AssetType.GENERATED_MODEL3D:
+            metadata["cover_url"] = (
+                model3d_preview_item(asset).cover_url
+                if asset.asset_role == AssetRole.PUBLIC and asset.status in {Status.SUCCEEDED, Status.STALE}
+                else None
+            )
         last_frame_object_key = metadata.pop("last_frame_object_key", None)
         if isinstance(last_frame_object_key, str) and last_frame_object_key:
             metadata["last_frame_url"] = (
@@ -812,6 +865,58 @@ class AssetStorageService:
         if self.client is None or not asset.object_key:
             return asset.url
         return self.client.signed_url(key=asset.object_key)
+
+    async def signed_seed3d_mesh_url(self, asset: Asset, *, expires: int) -> str:
+        if self.client is None:
+            raise Model3DAssetError("mesh_storage_unavailable", "无法读取白模文件。")
+        metadata = asset.metadata
+        if metadata.get("model_format") != "glb" or metadata.get("preview_unavailable_reason") in {
+            "external_resources", "ambiguous_glb",
+        }:
+            raise Model3DAssetError("invalid_mesh_format", "请选择无外部依赖且含有单一主文件的 GLB。")
+        derived = metadata.get("model3d_preview_object_key")
+        key = derived or (asset.object_key if metadata.get("storage_format") == "glb"
+                          or asset.mime_type == "model/gltf-binary" else None)
+        if not isinstance(key, str) or not key:
+            raise Model3DAssetError("invalid_mesh_format", "该资产没有可用的 GLB 主文件。")
+        max_bytes = 200 * 1024 * 1024
+        known_size = metadata.get("model3d_preview_size_bytes") if derived else asset.size_bytes
+        if type(known_size) is int and known_size >= max_bytes:
+            raise Model3DAssetError("mesh_size_limit", "白模 GLB 必须小于 200 MB。")
+
+        def inspect():
+            size_fn = getattr(self.client, "object_size", None)
+            stats = metadata.get("seed3d_glb_structure")
+            if callable(size_fn):
+                actual_size = size_fn(key=key)
+                if actual_size >= max_bytes:
+                    raise Model3DAssetError("mesh_size_limit", "白模 GLB 必须小于 200 MB。")
+                if actual_size == known_size and isinstance(stats, dict) and not derived:
+                    return stats
+            with tempfile.TemporaryDirectory(prefix="seed3d-mesh-") as directory:
+                path = Path(directory) / "mesh.glb"
+                stream = getattr(self.client, "read_bounded_object_to_file", None)
+                if callable(stream):
+                    stream(key=key, path=path, max_bytes=max_bytes)
+                else:
+                    content = self.client.get_object(key=key)
+                    if len(content) >= max_bytes:
+                        raise Model3DAssetError("mesh_size_limit", "白模 GLB 必须小于 200 MB。")
+                    path.write_bytes(content)
+                glb = validate_glb(path, limits=self.model3d_limits)
+                if glb.preview_unavailable_reason == "external_resources":
+                    raise Model3DAssetError("mesh_external_resources", "白模 GLB 不能依赖外部文件。")
+                return {"mesh_count": glb.mesh_count, "face_count": glb.face_count}
+
+        stats = await drain_model3d_worker(asyncio.create_task(asyncio.to_thread(inspect)))
+        for field, maximum, message in (
+            ("mesh_count", 30, "白模 GLB 最多包含 30 个网格。"),
+            ("face_count", 3500000, "白模 GLB 不得超过 350 万面。"),
+        ):
+            value = stats.get(field)
+            if type(value) is int and value > maximum:
+                raise Model3DAssetError("mesh_geometry_limit", message)
+        return self.client.signed_url(key=key, expires=expires)
 
     async def resolve_prompt_optimization_image(
         self,
@@ -1211,6 +1316,241 @@ class AssetStorageService:
                 error_type=type(exc).__name__,
             )
             raise
+
+    async def persist_generated_model3d_asset(
+        self,
+        repository: Repository,
+        *,
+        source_url: str,
+        model_format: str,
+        pipeline_id: str,
+        run_id: str,
+        node_id: str,
+        task_id: str,
+        provider_task_id: str,
+        model: str,
+        geometry_quality: str | None,
+        texture_resolution: str | None,
+        input_asset_ids: Mapping[str, Sequence[str]],
+        input_roles: Sequence[str],
+        task_mode: str = SEED3D_DEFAULT_MODE,
+        usage: Mapping[str, object] | None = None,
+        naming_context: AigcAssetNamingContext | None = None,
+    ) -> Asset:
+        """Persist one logical model plus derivatives and atomic task references."""
+        uploaded_keys: list[str] = []
+        started = time.monotonic()
+        phase = "configure"
+        context = {
+            "pipeline_id": pipeline_id, "run_id": run_id, "node_id": node_id,
+            "task_id": task_id, "provider_task_id": provider_task_id, "model": model,
+            "model_format": model_format, "geometry_quality": geometry_quality,
+            "texture_resolution": texture_resolution, "reference_count": len(input_roles),
+        }
+        model3d_event("model3d.persistence", outcome="started", phase=phase, **context)
+        try:
+            if self.client is None:
+                raise Model3DAssetError("storage_unavailable", "TOS is not configured for 3D storage")
+            if set(input_asset_ids) - {"reference_images", SEED3D_MESH_PORT}:
+                raise ValueError("unsupported 3D input slot")
+            image_ids = list(input_asset_ids.get("reference_images", []))
+            if len(image_ids) != len(input_roles):
+                raise ValueError("3D input roles must match ordered image references")
+            phase = "download"
+            async with download_model3d(
+                source_url, model_format=model_format, limits=self.model3d_limits,
+                timeout_seconds=self.model3d_download_timeout_seconds,
+            ) as result:
+                primary = result.primary
+                metadata: dict[str, object] = {
+                    "origin": "aigc", "aigc_role": "output", "provider": "seed3d",
+                    "operation": "model3d_generation", "storage_provider": "tos",
+                    "pipeline_id": pipeline_id, "run_id": run_id, "node_id": node_id,
+                    "task_id": task_id, "provider_task_id": provider_task_id,
+                    "model": model, "task_mode": task_mode, "texture": task_mode != "image_to_mesh",
+                    "model_format": result.model_format,
+                    "storage_format": primary.storage_format, "mime_type": primary.mime_type,
+                    "size_bytes": primary.size_bytes, "sha256": primary.sha256,
+                    "content_version": primary.sha256,
+                    "input_asset_ids": {slot: list(ids) for slot, ids in input_asset_ids.items()},
+                    "input_roles": list(input_roles),
+                    "preview_available": result.preview is not None,
+                    "preview_unavailable_reason": result.preview_unavailable_reason,
+                }
+                if geometry_quality is not None:
+                    metadata["geometry_quality"] = geometry_quality
+                if texture_resolution is not None:
+                    metadata["texture_resolution"] = texture_resolution.upper()
+                if result.glb_validation is not None:
+                    metadata["seed3d_glb_structure"] = {
+                        "mesh_count": result.glb_validation.mesh_count,
+                        "face_count": result.glb_validation.face_count,
+                    }
+                # Persist only the documented numeric usage fields, never raw responses.
+                if usage is not None:
+                    clean_usage = {
+                        key: usage[key] for key in ("completion_tokens", "total_tokens")
+                        if type(usage.get(key)) is int and usage[key] >= 0
+                    }
+                    details = usage.get("completion_tokens_details")
+                    if isinstance(details, Mapping):
+                        clean_usage["completion_tokens_details"] = {
+                            key: details[key] for key in ("geometry_tokens", "texture_tokens")
+                            if type(details.get(key)) is int and details[key] >= 0
+                        }
+                    metadata["usage"] = clean_usage
+                if naming_context is not None:
+                    metadata.update(aigc_output_name_metadata(naming_context, mime_type=primary.mime_type))
+                prepared = AssetCreate(
+                    type=AssetType.GENERATED_MODEL3D, tool_asset_role=ToolAssetRole.OUTPUT,
+                    asset_role=AssetRole.PUBLIC, status=Status.SUCCEEDED,
+                    mime_type=primary.mime_type, size_bytes=primary.size_bytes, metadata=metadata,
+                )
+                key = self.generate_object_key(
+                    asset_id=prepared.id, asset_type=prepared.type,
+                    filename=f"model.{primary.storage_format}", mime_type=primary.mime_type,
+                )
+                files = [(key, primary)]
+                for role, file in (("archive", result.archive), ("preview", result.preview)):
+                    if file is None or file.path == primary.path:
+                        continue
+                    derived_key = f"{key.rsplit('.', 1)[0]}-{role}.{file.storage_format}"
+                    metadata[f"model3d_{role}_object_key"] = derived_key
+                    metadata[f"model3d_{role}_size_bytes"] = file.size_bytes
+                    metadata[f"model3d_{role}_sha256"] = file.sha256
+                    files.append((derived_key, file))
+                prepared = prepared.model_copy(update={
+                    "object_key": key, "url": self.url_for_key(key), "metadata": metadata,
+                })
+                references = [
+                    AigcPipelineTaskAssetReference(
+                        task_id=task_id, direction=AigcAssetDirection.INPUT,
+                        slot=slot, ordinal=index, asset_id=asset_id,
+                    ) for slot, ids in input_asset_ids.items() for index, asset_id in enumerate(ids)
+                ]
+                references.append(AigcPipelineTaskAssetReference(
+                    task_id=task_id, direction=AigcAssetDirection.OUTPUT,
+                    slot="model3d", ordinal=0, asset_id=prepared.id,
+                ))
+                phase = "upload"
+                for object_key, file in files:
+                    uploaded_keys.append(object_key)
+                    upload = asyncio.create_task(asyncio.to_thread(
+                        self._put_object_from_file, key=object_key,
+                        file_path=str(file.path), content_type=file.mime_type,
+                        size_bytes=file.size_bytes,
+                    ))
+                    await drain_model3d_worker(upload)
+                phase = "commit"
+                asset = repository.create_aigc_output_asset(prepared, references=references)
+                model3d_event(
+                    "model3d.persistence", outcome="succeeded", phase=phase, **context,
+                    asset_id=asset.id, size_bytes=primary.size_bytes,
+                    duration_ms=round((time.monotonic() - started) * 1000),
+                )
+                return asset
+        except BaseException as exc:
+            await self._delete_uploaded_objects(uploaded_keys)
+            model3d_event(
+                "model3d.persistence",
+                outcome="canceled" if isinstance(exc, asyncio.CancelledError) else "failed",
+                phase=phase, **context, error_type=type(exc).__name__,
+                error_code=exc.code if isinstance(exc, Model3DAssetError) else "model3d_persist_failed",
+                duration_ms=round((time.monotonic() - started) * 1000),
+            )
+            if isinstance(exc, (asyncio.CancelledError, Model3DAssetError)):
+                raise
+            if not isinstance(exc, Exception):
+                raise
+            raise Model3DAssetError(
+                "model3d_persist_failed", "3D asset could not be saved; generation was not retried"
+            ) from None
+
+    def store_model3d_cover(
+        self, repository: Repository, asset_id: str, *, content_version: str, content: bytes,
+    ) -> Asset:
+        """First valid cover wins within a content/render version; never mutates the model."""
+        started = time.monotonic()
+        context = {"asset_id": asset_id}
+        try:
+            source = repository.get_asset(asset_id)
+            context.update({
+                key: source.metadata[key] for key in (
+                    "pipeline_id", "run_id", "node_id", "task_id", "provider_task_id", "model",
+                ) if key in source.metadata
+            })
+            model3d_event("model3d.cover", outcome="started", phase="cover", **context)
+            asset = self._store_model3d_cover(
+                repository, asset_id, content_version=content_version, content=content,
+            )
+        except Exception as exc:
+            model3d_event(
+                "model3d.cover", outcome="failed", phase="cover", **context,
+                error_type=type(exc).__name__,
+                error_code=exc.code if isinstance(exc, Model3DAssetError) else "cover_persist_failed",
+                duration_ms=round((time.monotonic() - started) * 1000),
+            )
+            raise
+        model3d_event(
+            "model3d.cover", outcome="succeeded", phase="cover", **context,
+            duration_ms=round((time.monotonic() - started) * 1000),
+        )
+        return asset
+
+    def _store_model3d_cover(
+        self, repository: Repository, asset_id: str, *, content_version: str, content: bytes,
+    ) -> Asset:
+        if not content or len(content) > 1024 * 1024:
+            raise Model3DAssetError("invalid_cover", "Cover must be at most 1 MiB")
+        try:
+            with Image.open(BytesIO(content)) as image:
+                if image.format != "WEBP" or image.size != (640, 480) or getattr(image, "n_frames", 1) != 1:
+                    raise ValueError("invalid cover")
+                image.load()
+        except (ValueError, OSError, Image.DecompressionBombError):
+            raise Model3DAssetError("invalid_cover", "Cover must be a decodable static 640x480 WebP") from None
+        with self._model3d_cover_locks[hash(asset_id) % len(self._model3d_cover_locks)]:
+            asset = repository.get_asset(asset_id)
+            require_model3d_asset(asset)
+            if content_version != asset.metadata.get("content_version"):
+                raise Model3DAssetError("content_version_mismatch", "Model content version does not match")
+            if not asset.metadata.get("preview_available"):
+                raise Model3DAssetError("preview_unavailable", "This model does not support a cover")
+            if (
+                asset.metadata.get("model3d_cover_object_key")
+                and asset.metadata.get("model3d_cover_content_version") == content_version
+                and asset.metadata.get("model3d_cover_render_version") == MODEL3D_RENDER_VERSION
+            ):
+                return asset
+            if self.client is None:
+                raise Model3DAssetError("storage_unavailable", "TOS is not configured for 3D storage")
+            key = self.companion_object_key(
+                asset, suffix=f"model3d-cover-{uuid4().hex}", mime_type="image/webp",
+            )
+            try:
+                self.client.put_object(key=key, content=content, content_type="image/webp")
+                try:
+                    updated, previous = repository.commit_model3d_cover(
+                        asset.id, content_version=content_version, render_version=MODEL3D_RENDER_VERSION,
+                        object_key=key, size_bytes=len(content),
+                    )
+                except ValueError:
+                    raise Model3DAssetError("content_version_mismatch", "Model content version does not match") from None
+            except Exception as exc:
+                try:
+                    self.client.delete_object(key=key)
+                except Exception:
+                    pass
+                if isinstance(exc, (Model3DAssetError, NotFoundError)):
+                    raise
+                raise Model3DAssetError("cover_persist_failed", "Model cover could not be saved") from None
+            discard = key if updated.metadata.get("model3d_cover_object_key") != key else previous
+            if discard and discard != updated.metadata.get("model3d_cover_object_key"):
+                try:
+                    self.client.delete_object(key=discard)
+                except Exception:
+                    pass
+            return updated
 
     async def store_aigc_generated_audio(
         self,
@@ -1708,7 +2048,11 @@ class AssetStorageService:
         last_frame_object_key = asset.metadata.get("last_frame_object_key")
         if isinstance(last_frame_object_key, str):
             keys.append(last_frame_object_key)
-        for key in keys:
+        for field in ("model3d_archive_object_key", "model3d_preview_object_key", "model3d_cover_object_key"):
+            value = asset.metadata.get(field)
+            if isinstance(value, str):
+                keys.append(value)
+        for key in dict.fromkeys(keys):
             if not key:
                 continue
             try:
@@ -1735,6 +2079,63 @@ def _prompt_reference_image_count(request: AigcPromptOptimizeRequest) -> int:
     return request.target_config.reference_image_count
 
 
+def require_model3d_asset(asset: Asset) -> None:
+    if (
+        asset.type != AssetType.GENERATED_MODEL3D or asset.asset_role != AssetRole.PUBLIC
+        or asset.status not in {Status.SUCCEEDED, Status.STALE}
+    ):
+        raise NotFoundError("3D asset not found")
+
+
+def authorized_model3d_assets(
+    repository: Repository, pipeline_id: str, asset_ids: Sequence[str],
+) -> list[Asset]:
+    """Check every member before returning anything; preserve request order."""
+    referenced = {ref.asset_id for ref in repository.list_aigc_pipeline_assets(pipeline_id)}
+    assets = []
+    for asset_id in dict.fromkeys(asset_ids):
+        asset = repository.get_asset(asset_id)
+        require_model3d_asset(asset)
+        if asset_id not in referenced:
+            # Historical outputs need not remain connected in the latest draft.
+            run_id = asset.metadata.get("run_id")
+            if not isinstance(run_id, str):
+                raise NotFoundError("3D asset is not referenced by this pipeline")
+            repository.get_aigc_run_asset(pipeline_id, run_id, asset_id)
+        assets.append(asset)
+    return assets
+
+
+def model3d_preview_item(asset: Asset) -> Model3DPreviewItem:
+    require_model3d_asset(asset)
+    metadata = asset.metadata
+    version = str(metadata.get("content_version") or "")
+    base = f"/api/assets/{quote(asset.id, safe='')}"
+    query = urlencode({"content_version": version})
+    preview = metadata.get("preview_available") is True
+    cover = (
+        bool(metadata.get("model3d_cover_object_key"))
+        and metadata.get("model3d_cover_content_version") == version
+        and metadata.get("model3d_cover_render_version") == MODEL3D_RENDER_VERSION
+    )
+    return Model3DPreviewItem(
+        asset_id=asset.id, model_format=str(metadata.get("model_format", "")),
+        storage_format=str(metadata.get("storage_format", "")),
+        mime_type=asset.mime_type, size_bytes=asset.size_bytes,
+        content_version=version, texture_resolution=metadata.get("texture_resolution"),
+        texture=metadata.get("texture"), task_mode=metadata.get("task_mode"),
+        preview_available=preview,
+        preview_unavailable_reason=metadata.get("preview_unavailable_reason"),
+        cover_url=f"{base}/model3d-cover?{query}&render_version={MODEL3D_RENDER_VERSION}" if cover else None,
+        glb_url=(
+            f"{base}/model3d-preview?{query}" if metadata.get("model3d_preview_object_key")
+            else f"{base}/content?{query}"
+        ) if preview else None,
+        download_url=f"{base}/content?download=true&{query}",
+        archive_url=f"{base}/model3d-archive?{query}" if metadata.get("model3d_archive_object_key") else None,
+    )
+
+
 @lru_cache
 def get_asset_storage_service() -> AssetStorageService:
     return AssetStorageService.from_settings()
@@ -1746,6 +2147,9 @@ def _extension_for(*, filename: str | None, mime_type: str | None) -> str:
         if suffix:
             return f".{_slug(suffix)}"
     if mime_type:
+        for extension, model_mime in MODEL3D_MIME_TYPES.items():
+            if mime_type.split(";", 1)[0].strip() == model_mime:
+                return f".{extension}"
         guessed = mimetypes.guess_extension(mime_type.split(";", 1)[0].strip())
         if guessed:
             return guessed

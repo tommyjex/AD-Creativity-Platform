@@ -1635,6 +1635,23 @@ export function createApiClient(options: ApiClientOptions = {}) {
       );
     },
 
+    getAigcModel3DPreviews(pipelineId: string, assetIds: string[], options: RequestOptions = {}) {
+      const ids = [...new Set(assetIds)];
+      if (ids.length > 200) throw new Error("At most 200 model assets per manifest");
+      return request<{ items: import("@/lib/api-types").Model3DPreviewItem[] }>(
+        fetcher, baseUrl, `/api/aigc/pipelines/${encodeURIComponent(pipelineId)}/model3d-previews`,
+        { ...options, headers: mergeHeaders(defaultHeaders, options.headers), method: "POST", body: { asset_ids: ids } }
+      );
+    },
+
+    uploadAigcModel3DCover(pipelineId: string, assetId: string, contentVersion: string, blob: Blob, renderVersion: string, options: RequestOptions = {}) {
+      return request<unknown>(
+        fetcher, baseUrl,
+        `/api/aigc/pipelines/${encodeURIComponent(pipelineId)}/assets/${encodeURIComponent(assetId)}/model3d-cover?content_version=${encodeURIComponent(contentVersion)}&render_version=${encodeURIComponent(renderVersion)}`,
+        { ...options, method: "PUT", body: blob, json: false, headers: mergeHeaders(defaultHeaders, { "Content-Type": "image/webp" }, options.headers) }
+      );
+    },
+
     listAigcTemplates(
       filters: AigcListFilters = {},
       requestOptions?: RequestOptions
@@ -2277,6 +2294,7 @@ function assertClientWritePermission(
   if (
     typeof window === "undefined" ||
     method === "GET" ||
+    (method === "POST" && /^\/api\/aigc\/pipelines\/[^/]+\/model3d-previews$/.test(path)) ||
     path.startsWith("/api/auth/") ||
     canClientMutate()
   ) {

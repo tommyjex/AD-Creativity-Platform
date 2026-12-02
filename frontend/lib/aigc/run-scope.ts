@@ -1,5 +1,6 @@
 import { findUpstreamLayerSet } from "@/lib/aigc/layers";
 import { isVideoEdgeIncompatible } from "@/lib/aigc/video-generation";
+import { isSeed3DMeshEdgeInactive } from "@/lib/aigc/model3d-generation-contract";
 import type {
   AigcPipelineDefinition,
   AigcPipelineDefinitionV2,
@@ -36,7 +37,8 @@ export function getConnectedAigcNodeIds(
     [...nodeIds].map((nodeId) => [nodeId, new Set<string>()] as const)
   );
   for (const edge of definition.edges) {
-    if (!nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId)) {
+    if (!nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId) ||
+      isSeed3DMeshEdgeInactive(edge, definition.nodes)) {
       continue;
     }
     adjacency.get(edge.sourceNodeId)?.add(edge.targetNodeId);
@@ -301,7 +303,7 @@ function generatedMediaRunId(
 ): string | null {
   if (
     (node.type !== "image" && node.type !== "video" && node.type !== "audio" &&
-      node.type !== "text" && node.type !== "subtitle") ||
+      node.type !== "text" && node.type !== "subtitle" && node.type !== "model3d") ||
     typeof node.config.generated_by_model_node_id !== "string" ||
     node.config.generated_output_handle !== node.type ||
     typeof node.config.generated_from_run_id !== "string"
@@ -327,7 +329,7 @@ function adjacencyFor(
   );
   for (const edge of definition.edges) {
     if (!nodeIds.has(edge.sourceNodeId) || !nodeIds.has(edge.targetNodeId) ||
-      isVideoEdgeIncompatible(edge, definition.nodes)) {
+      isVideoEdgeIncompatible(edge, definition.nodes) || isSeed3DMeshEdgeInactive(edge, definition.nodes)) {
       continue;
     }
     const source =

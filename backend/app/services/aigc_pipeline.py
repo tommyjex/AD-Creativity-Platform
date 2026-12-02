@@ -173,6 +173,9 @@ def canonicalize_aigc_definition(
                     continue
                 config.pop("local_asset_ids", None)
                 config.pop("local_image_slots", None)
+                if node.get("type") == "model3d_generation":
+                    config.pop("reference_image_roles", None)
+                    config.pop("reference_image_order", None)
                 if node.get("type") == "audio_generation":
                     speakers = [
                         slot for slot in config.pop("local_audio_slots", [])
@@ -210,6 +213,7 @@ def canonicalize_aigc_definition(
                     "video",
                     "audio",
                     "subtitle",
+                    "model3d",
                 }:
                     config["asset_id"] = None
                     config.pop("generated_by_model_node_id", None)

@@ -26,6 +26,7 @@ const AIGC_MODALITY_COLORS = {
   video_asset: modalityColors("video"),
   audio_asset: modalityColors("audio"),
   subtitle_asset: modalityColors("video"),
+  model3d_asset: modalityColors("model3d"),
   layer_set: modalityColors("image"),
   image_layer: modalityColors("image"),
   edited_layer: modalityColors("image")

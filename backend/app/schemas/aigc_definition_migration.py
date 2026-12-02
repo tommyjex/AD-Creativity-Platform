@@ -14,6 +14,8 @@ from .aigc import (
     ImageOutputConfig,
     JsonParserConfig,
     LlmConfig,
+    Model3DConfig,
+    Model3DGenerationConfig,
     SubtitleConfig,
     TextConfig,
     TextInputConfig,
@@ -39,7 +41,7 @@ LEGACY_MODALITY_TYPES = frozenset(
         "audio_input",
     }
 )
-V2_MODALITY_TYPES = frozenset({"text", "image", "video", "audio", "subtitle"})
+V2_MODALITY_TYPES = frozenset({"text", "image", "video", "audio", "subtitle", "model3d"})
 
 
 class AigcDefinitionMigrationError(ValueError):
@@ -136,6 +138,8 @@ def _normalize_v2_node(node: dict[str, Any]) -> dict[str, Any]:
         "llm": LlmConfig,
         "video_generation": VideoGenerationConfig,
         "audio_generation": AudioGenerationConfig,
+        "model3d": Model3DConfig,
+        "model3d_generation": Model3DGenerationConfig,
         "video_enhancement": VideoEnhancementConfig,
         "video_face_blur": VideoFaceBlurConfig,
         "video_subtitle_extraction": VideoSubtitleExtractionConfig,
@@ -183,6 +187,8 @@ def migrate_aigc_definition_v2(
     node_types = {node.get("type") for node in copied_nodes}
     if version == 1 and node_types & V2_MODALITY_TYPES:
         raise AigcDefinitionMigrationError("mixed_v1_v2_modality_types")
+    if version == 1 and "model3d_generation" in node_types:
+        raise AigcDefinitionMigrationError("model3d_generation requires schemaVersion 2")
     if version == 2 and node_types & LEGACY_MODALITY_TYPES:
         raise AigcDefinitionMigrationError("mixed_v1_v2_modality_types")
 

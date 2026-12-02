@@ -331,11 +331,13 @@ def test_node_registry_exposes_only_schema_version_two_nodes(
     assert response.status_code == 200
     assert response.json()["schema_version"] == 2
     assert [item["type"] for item in response.json()["nodes"]] == [
+        "model3d",
         "text",
         "image",
         "video",
         "audio",
         "subtitle",
+        "model3d_generation",
         "llm",
         "text_to_image",
         "image_to_image",

@@ -12,6 +12,7 @@ from backend.app.repositories import MySQLRepository, Repository
 from backend.app.schemas.auth import UserRole
 from backend.app.services.aigc_executor import AigcPipelineRuntime
 from backend.app.services.aigc_gateway import AigcModelGateway
+from backend.app.services.seed3d import Seed3DClient
 from backend.app.services.aigc_pipeline import AigcPipelineService
 from backend.app.services.aigc_pipeline_thumbnail import (
     AigcPipelineThumbnailService,
@@ -101,7 +102,18 @@ def require_business_access(
                 "message": "Password change is required.",
             },
         )
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and principal.user.role not in {
+    # Lazy included routers keep the fully prefixed template in this context.
+    resolved_route = request.scope.get("fastapi", {}).get(
+        "effective_route_context", request.scope.get("route"),
+    )
+    read_only_manifest = (
+        request.method == "POST"
+        and getattr(resolved_route, "path", None)
+        == "/api/aigc/pipelines/{pipeline_id}/model3d-previews"
+    )
+    if (
+        request.method not in {"GET", "HEAD", "OPTIONS"} and not read_only_manifest
+    ) and principal.user.role not in {
         UserRole.ADMIN,
         UserRole.CREATOR,
     }:
@@ -226,6 +238,10 @@ def get_aigc_pipeline_runtime(
                 asset_storage,
                 media_inspector=media_inspector,
                 audio_client_factory=lambda: VolcAudioClient(settings),
+                seed3d_client_factory=lambda: Seed3DClient(
+                    settings,
+                    client=getattr(generation.adapter, "_async_http_client", None),
+                ),
                 video_timeout_seconds=settings.aigc_video_timeout_seconds,
                 video_enhancement_client_factory=(video_enhancement_client_factory),
                 video_enhancement_poll_interval_seconds=(
@@ -253,6 +269,7 @@ def get_aigc_pipeline_runtime(
                 ),
             ),
             video_concurrency=settings.aigc_video_concurrency,
+            seed3d_concurrency=settings.aigc_seed3d_concurrency,
             video_enhancement_concurrency=(settings.aigc_video_enhancement_concurrency),
             video_face_blur_concurrency=(settings.aigc_video_face_blur_concurrency),
             video_subtitle_extraction_concurrency=(

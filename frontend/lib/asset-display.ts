@@ -370,11 +370,11 @@ function getSafeMediaUrl(
     return null;
   }
 
-  if (
-    value.startsWith("/api/assets/") &&
-    value.endsWith(expectedApiSuffix)
-  ) {
-    return `${getPublicBackendBaseUrl().replace(/\/+$/, "")}${value}`;
+  if (value.startsWith("/api/assets/")) {
+    const path = new URL(value, "https://asset.invalid");
+    if (path.pathname.endsWith(expectedApiSuffix)) {
+      return `${getPublicBackendBaseUrl().replace(/\/+$/, "")}${value}`;
+    }
   }
 
   try {

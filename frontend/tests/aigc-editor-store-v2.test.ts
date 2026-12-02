@@ -118,7 +118,7 @@ describe("AIGC v2 editor registry", () => {
       AIGC_EDITOR_NODE_REGISTRY.filter(
         (item) => item.category === "modality"
       ).map((item) => item.type)
-    ).toEqual(["text", "image", "video", "audio", "subtitle"]);
+    ).toEqual(["text", "image", "video", "audio", "subtitle", "model3d"]);
     expect(
       new Set(AIGC_EDITOR_NODE_REGISTRY.map((item) => item.category))
     ).toEqual(new Set(["modality", "model", "control"]));

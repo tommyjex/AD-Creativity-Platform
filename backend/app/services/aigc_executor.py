@@ -42,6 +42,8 @@ from backend.app.schemas import (
     AigcVideoGenerationMode,
     AssetType,
     AudioNode,
+    Model3DNode,
+    Model3DGenerationNode,
     AudioGenerationNode,
     SubtitleNode,
     ImageNode,
@@ -75,6 +77,11 @@ from backend.app.schemas.seedance import (
     seedance_supports_audio_only_reference,
     validate_seedance_reference_counts,
 )
+from backend.app.schemas.seed3d import (
+    SEED3D_CONTRACT_VERSION, SEED3D_MESH_PORT, resolve_seed3d_roles,
+    seed3d_effective_parameters,
+)
+from backend.app.services.aigc_dag import ordered_model3d_reference_edges
 from backend.app.services.aigc_dag import (
     AigcCacheCandidate,
     AigcExecutionPlan,
@@ -188,6 +195,7 @@ STATIC_TASK_TYPES = {
     "text_to_image": AigcTaskType.TEXT_TO_IMAGE,
     "video_generation": AigcTaskType.VIDEO_GENERATION,
     "audio_generation": AigcTaskType.AUDIO_GENERATION,
+    "model3d_generation": AigcTaskType.MODEL3D_GENERATION,
     "video_enhancement": AigcTaskType.VIDEO_ENHANCEMENT,
     "video_face_blur": AigcTaskType.VIDEO_FACE_BLUR,
     "video_subtitle_extraction": AigcTaskType.VIDEO_SUBTITLE_EXTRACTION,
@@ -198,7 +206,7 @@ STATIC_TASK_TYPES = {
 }
 EXECUTABLE_NODE_TYPES = set(STATIC_TASK_TYPES) | {"image_to_image"}
 HASHABLE_NODE_TYPES = set(EXECUTABLE_NODE_TYPES)
-MODALITY_NODE_TYPES = (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode)
+MODALITY_NODE_TYPES = (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode, Model3DNode)
 MODALITY_ASSET_TYPES = {
     AigcNodeType.IMAGE: {
         AssetType.UPLOADED_IMAGE,
@@ -211,8 +219,10 @@ MODALITY_ASSET_TYPES = {
     },
     AigcNodeType.AUDIO: {AssetType.UPLOADED_AUDIO, AssetType.GENERATED_AUDIO},
     AigcNodeType.SUBTITLE: {AssetType.SUBTITLE},
+    AigcNodeType.MODEL3D: {AssetType.GENERATED_MODEL3D},
 }
 ORDERED_MULTI_INPUT_HANDLES = {
+    "model3d_generation": {"reference_images"},
     "audio_generation": {"reference_audios", "reference_images"},
     "image_to_image": {"image"},
     "video_generation": {
@@ -236,6 +246,7 @@ MULTI_TRACK_ASSET_TYPES = {
     "subtitle": {AssetType.SUBTITLE},
 }
 MATERIALIZABLE_TASK_TYPES = {
+    AigcTaskType.MODEL3D_GENERATION,
     AigcTaskType.LLM,
     AigcTaskType.TEXT_TO_IMAGE,
     AigcTaskType.IMAGE_TO_IMAGE,
@@ -266,6 +277,7 @@ class AigcPipelineRuntime:
         image_concurrency: int = 2,
         video_concurrency: int = 1,
         audio_concurrency: int = 1,
+        seed3d_concurrency: int = 1,
         video_enhancement_concurrency: int = 1,
         video_face_blur_concurrency: int = 1,
         video_subtitle_extraction_concurrency: int = 1,
@@ -291,6 +303,7 @@ class AigcPipelineRuntime:
         self._image_semaphore = asyncio.Semaphore(image_concurrency)
         self._video_semaphore = asyncio.Semaphore(video_concurrency)
         self._audio_semaphore = asyncio.Semaphore(audio_concurrency)
+        self._seed3d_semaphore = asyncio.Semaphore(seed3d_concurrency)
         self._video_enhancement_semaphore = asyncio.Semaphore(
             video_enhancement_concurrency
         )
@@ -747,6 +760,8 @@ class AigcPipelineRuntime:
         hashes: dict[str, str] = {}
         for node_id in order:
             node = node_by_id[node_id]
+            if isinstance(node, Model3DGenerationNode):
+                incoming[node_id] = _ordered_seed3d_edges(node, incoming[node_id])
             if isinstance(node, MODALITY_NODE_TYPES):
                 source_edges = incoming[node_id]
                 if source_edges:
@@ -836,7 +851,7 @@ class AigcPipelineRuntime:
                         if cached is not None
                         else f"pending:{edge.source_node_id}"
                     )
-                if isinstance(node, AudioGenerationNode) and edge.target_handle != "prompt":
+                if isinstance(node, (AudioGenerationNode, Model3DGenerationNode)) and edge.target_handle != "prompt":
                     digest = self._expected_audio_reference_digest(
                         source, edge.source_handle, node_by_id, incoming, cached_nodes,
                     )
@@ -860,6 +875,8 @@ class AigcPipelineRuntime:
                 target_ordinals[edge.target_handle] += 1
             upstream.extend(self._local_input_digests(node, incoming[node_id]))
             config = self._hashable_node_config(node)
+            if isinstance(node, Model3DGenerationNode):
+                config["effective_roles"] = _model3d_effective_roles(node, incoming[node_id], strict=False)
             model = str(config.get("model", ""))
             executor_version = _executor_version(node)
             hashes[node_id] = canonical_aigc_input_hash(
@@ -874,7 +891,7 @@ class AigcPipelineRuntime:
     def _expected_audio_reference_digest(
         self, source, handle, node_by_id, incoming, cached_nodes,
     ) -> str:
-        if isinstance(source, (AudioNode, ImageNode)):
+        if isinstance(source, (AudioNode, ImageNode, Model3DNode)):
             source_edges = incoming[source.id]
             if source_edges:
                 edge = source_edges[0]
@@ -899,12 +916,23 @@ class AigcPipelineRuntime:
     @staticmethod
     def _input_snapshot(definition) -> dict[str, object]:
         definition = canonicalize_aigc_definition(definition)
-        return {
-            node.id: node.config.model_dump(mode="json")
-            for node in definition.nodes
-            if isinstance(node, MODALITY_NODE_TYPES)
-            or hasattr(node.config, "local_asset_ids")
-        }
+        snapshot = {}
+        edges = effective_aigc_edges(definition)
+        for node in definition.nodes:
+            if isinstance(node, Model3DGenerationNode):
+                try:
+                    params = seed3d_effective_parameters(_normalized_node_config(node))
+                except ValueError:
+                    # An invalid draft outside the selected execution scope is not an input.
+                    continue
+                snapshot[node.id] = {
+                    **params,
+                    "local_asset_ids": effective_model_local_inputs(node, edges),
+                    "reference_image_roles": _model3d_effective_roles(node, edges, strict=False),
+                }
+            elif isinstance(node, MODALITY_NODE_TYPES) or hasattr(node.config, "local_asset_ids"):
+                snapshot[node.id] = node.config.model_dump(mode="json")
+        return snapshot
 
     def _run_nodes(
         self,
@@ -1135,7 +1163,7 @@ class AigcPipelineRuntime:
         node_by_id = {node.id: node for node in definition.nodes}
         run_node_by_id = {node.node_id: node for node in detail.nodes}
         incoming = defaultdict(list)
-        for edge in definition.edges:
+        for edge in effective_aigc_edges(definition):
             incoming[edge.target_node_id].append(edge)
 
         changed = True
@@ -1297,6 +1325,8 @@ class AigcPipelineRuntime:
                 run_node_by_id,
             )
         graph_edges = all_edges if all_edges is not None else edges
+        if isinstance(node, Model3DGenerationNode):
+            edges = _ordered_seed3d_edges(node, edges)
         values: dict[str, object] = {}
         asset_ids_by_handle: dict[str, list[str]] = defaultdict(list)
         upstream_ids: list[str] = []
@@ -1345,6 +1375,9 @@ class AigcPipelineRuntime:
                 values[handle] = value
                 continue
             for asset_id in value:
+                if handle == SEED3D_MESH_PORT and isinstance(node, Model3DGenerationNode):
+                    # The gateway checks authorization, format and storage before submission.
+                    continue
                 kind = (
                     "video" if handle in {"video", "reference_videos"}
                     else "audio" if handle == "reference_audios"
@@ -1363,7 +1396,14 @@ class AigcPipelineRuntime:
         params.pop("local_prompt_parts", None)
         params.pop("local_audio_slots", None)
         params.pop("auto_route", None)
-        if isinstance(node, ImageToImageNode):
+        if isinstance(node, Model3DGenerationNode):
+            params = seed3d_effective_parameters(params)
+            params["reference_image_asset_ids"] = asset_ids_by_handle["reference_images"]
+            params["reference_image_roles"] = _model3d_effective_roles(node, edges)
+            params["contract_version"] = SEED3D_CONTRACT_VERSION
+            if params["task_mode"] == SEED3D_MESH_PORT:
+                params["mesh_asset_id"] = str(values[SEED3D_MESH_PORT])
+        elif isinstance(node, ImageToImageNode):
             operation = node.config.operation
             references = asset_ids_by_handle["image"]
             if node.config.auto_route and not references:
@@ -1503,11 +1543,13 @@ class AigcPipelineRuntime:
         if isinstance(node, MultiTrackEditNode):
             return self._hash_resolved_multi_track(node, params)
         graph_edges = all_edges if all_edges is not None else edges
+        if isinstance(node, Model3DGenerationNode):
+            edges = _ordered_seed3d_edges(node, edges)
         upstream = []
         target_ordinals: dict[str, int] = defaultdict(int)
         for edge in edges:
             source = node_by_id[edge.source_node_id]
-            if isinstance(node, AudioGenerationNode) and edge.target_handle != "prompt":
+            if isinstance(node, (AudioGenerationNode, Model3DGenerationNode)) and edge.target_handle != "prompt":
                 asset_id = str(_result_value_for_port(
                     run_node_by_id[source.id].result, edge.source_handle, source.id,
                 ))
@@ -1553,6 +1595,8 @@ class AigcPipelineRuntime:
             target_ordinals[edge.target_handle] += 1
         upstream.extend(self._local_input_digests(node, edges))
         config = self._hashable_node_config(node)
+        if isinstance(node, Model3DGenerationNode):
+            config["effective_roles"] = _model3d_effective_roles(node, edges)
         return canonical_aigc_input_hash(
             node_type=node.type,
             executor_version=_executor_version(node),
@@ -1569,6 +1613,13 @@ class AigcPipelineRuntime:
         config.pop("local_reference_slots", None)
         config.pop("local_prompt_parts", None)
         config.pop("local_audio_slots", None)
+        if isinstance(node, Model3DGenerationNode):
+            try:
+                return seed3d_effective_parameters(config)
+            except ValueError:
+                # The selected scope is validated separately; unrelated invalid drafts
+                # cannot have a reusable successful hash.
+                return {"invalid_seed3d_parameters": True}
         if (
             isinstance(node, VideoGenerationNode)
             and node.config.generation_mode
@@ -2020,6 +2071,13 @@ class AigcPipelineRuntime:
 
     def _asset_digest(self, asset_id: str) -> str:
         asset = self.repository.get_asset(asset_id)
+        if asset.type == AssetType.GENERATED_MODEL3D:
+            metadata = asset.metadata
+            return _sha256("|".join(str(value or "") for value in (
+                asset.id, asset.status.value, asset.asset_role.value, asset.object_key,
+                metadata.get("model3d_preview_sha256"), metadata.get("content_version")
+                or metadata.get("sha256") or asset.updated_at.isoformat(),
+            )))
         return _sha256(
             "|".join(
                 [
@@ -2308,6 +2366,8 @@ class AigcPipelineRuntime:
         try:
             if task.type == AigcTaskType.AUDIO_GENERATION:
                 semaphore = self._audio_semaphore
+            elif task.type == AigcTaskType.MODEL3D_GENERATION:
+                semaphore = self._seed3d_semaphore
             async with semaphore:
                 if task.type == AigcTaskType.LAYER_CANVAS:
                     execution = _execute_layer_canvas(task)
@@ -2424,7 +2484,7 @@ class AigcPipelineRuntime:
             )
             if (
                 accepted and exc.retryable and task.attempt < 3
-                and task.type != AigcTaskType.AUDIO_GENERATION
+                and task.type not in {AigcTaskType.AUDIO_GENERATION, AigcTaskType.MODEL3D_GENERATION}
             ):
                 try:
                     retry = self.repository.create_aigc_task_attempt(
@@ -2627,6 +2687,8 @@ def _subtitle_asset_duration_ms(asset) -> int:
 
 
 def _executor_version(node: AigcV2Node) -> str:
+    if isinstance(node, Model3DGenerationNode):
+        return SEED3D_CONTRACT_VERSION
     if isinstance(node, AudioGenerationNode):
         return AIGC_AUDIO_EXECUTOR_VERSION
     if isinstance(node, JsonParserNode):
@@ -3195,7 +3257,7 @@ def _result_value_for_port(
 ) -> object:
     if source_handle == "text" and result.text is not None:
         return result.text
-    if source_handle in {"image", "video", "audio", "subtitle"}:
+    if source_handle in {"image", "video", "audio", "subtitle", "model3d"}:
         available = next(
             (
                 item for item in result.assets
@@ -3224,7 +3286,7 @@ def _project_result_for_port(
             text=result.text,
             text_digest=result.text_digest,
         )
-    if source_handle in {"image", "video", "audio", "subtitle"}:
+    if source_handle in {"image", "video", "audio", "subtitle", "model3d"}:
         return AigcTaskResult(
             kind=AigcResultKind.ASSETS,
             assets=[
@@ -3251,9 +3313,40 @@ def _project_result_for_port(
 
 
 def _asset_matches_output_port(asset: AigcResultAsset, source_handle: str) -> bool:
+    if source_handle == "model3d":
+        return (
+            asset.metadata.get("asset_type") == "generated_model3d"
+            or asset.metadata.get("model_format") in {
+                "glb", "fbx", "obj", "3mf", "usd", "usdz", "stl",
+            }
+        )
     if source_handle == "subtitle" or asset.mime_type is None:
         return True
     return asset.mime_type.lower().startswith(f"{source_handle}/")
+
+
+def _ordered_seed3d_edges(node, edges):
+    return [
+        *ordered_model3d_reference_edges(node, edges),
+        *(edge for edge in edges if edge.target_node_id == node.id
+          and edge.target_handle == SEED3D_MESH_PORT
+          and node.config.task_mode == SEED3D_MESH_PORT),
+    ]
+
+
+def _model3d_effective_roles(node, edges, *, strict=True) -> list[str]:
+    ordered = ordered_model3d_reference_edges(node, edges)
+    keys = (
+        [f"edge:{edge.id}" for edge in ordered]
+        if ordered else [
+            f"local:{asset_id}"
+            for asset_id in node.config.local_asset_ids.get("reference_images", [])
+        ]
+    )
+    if strict:
+        return resolve_seed3d_roles(keys, node.config.reference_image_roles)
+    roles = [node.config.reference_image_roles.get(key) for key in keys]
+    return ["front_view"] if len(keys) == 1 and roles == [None] else roles
 
 
 def _project_managed_text_result(

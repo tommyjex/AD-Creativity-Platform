@@ -16,6 +16,7 @@ from backend.app.aigc_run_scope import (
     aigc_run_projection_node_ids,
     aigc_run_scope_node_ids,
     effective_aigc_edges,
+    inactive_seed3d_edge_ids,
     video_input_active,
 )
 from backend.app.schemas import (
@@ -33,6 +34,8 @@ from backend.app.schemas import (
     ImageToImageNode,
     JsonParserNode,
     LayerCanvasNode,
+    Model3DGenerationNode,
+    Model3DNode,
     MultiTrackEditNode,
     TextNode,
     VideoNode,
@@ -49,6 +52,13 @@ from backend.app.schemas.aigc_definition_migration import migrate_aigc_definitio
 from backend.app.schemas.seedance import (
     SEEDANCE_CAPABILITIES,
     seedance_supports_audio_only_reference,
+)
+from backend.app.schemas.seed3d import (
+    SEED3D_MAX_REFERENCE_IMAGES,
+    SEED3D_MIN_REFERENCE_IMAGES,
+    SEED3D_MESH_PORT,
+    resolve_seed3d_roles,
+    seed3d_effective_parameters,
 )
 
 
@@ -101,6 +111,7 @@ NODE_REGISTRY_BY_TYPE = {
     item.type: item for item in AIGC_V2_NODE_REGISTRY
 }
 MODEL_NODE_TYPES = {
+    AigcNodeType.MODEL3D_GENERATION,
     AigcNodeType.LLM,
     AigcNodeType.TEXT_TO_IMAGE,
     AigcNodeType.IMAGE_TO_IMAGE,
@@ -118,6 +129,7 @@ EXECUTABLE_NODE_TYPES = MODEL_NODE_TYPES | {
 }
 CACHEABLE_NODE_TYPES = MODEL_NODE_TYPES | {AigcNodeType.JSON_PARSER}
 MODALITY_NODE_TYPES = {
+    AigcNodeType.MODEL3D,
     AigcNodeType.TEXT,
     AigcNodeType.IMAGE,
     AigcNodeType.VIDEO,
@@ -133,6 +145,36 @@ VIDEO_REFERENCE_TOKENS = {
     "reference_videos": "视频",
     "reference_audios": "音频",
 }
+
+def ordered_model3d_reference_edges(node: Model3DGenerationNode, edges):
+    """Use persisted edge IDs, with a deterministic fallback for new wires."""
+    order = {
+        edge_id: index
+        for index, edge_id in enumerate(node.config.reference_image_order)
+    }
+    return sorted(
+        (
+            edge for edge in edges
+            if edge.target_node_id == node.id and edge.target_handle == "reference_images"
+        ),
+        key=lambda edge: (order.get(edge.id, len(order)), edge.id),
+    )
+
+
+def validate_model3d_reference_count(count: int, *, node_id: str) -> None:
+    """Runtime-only count check, also usable after resolving upstream results."""
+    if count < SEED3D_MIN_REFERENCE_IMAGES:
+        raise AigcDagValidationError(
+            "model3d_reference_images_required",
+            "3D generation requires at least one reference image",
+            node_id=node_id,
+        )
+    if count > SEED3D_MAX_REFERENCE_IMAGES:
+        raise AigcDagValidationError(
+            "model3d_reference_images_limit_exceeded",
+            "3D generation accepts at most 6 reference images",
+            node_id=node_id,
+        )
 
 
 def effective_model_local_inputs(node, edges) -> dict[str, object]:
@@ -165,6 +207,8 @@ def effective_model_local_inputs(node, edges) -> dict[str, object]:
              or _image_port_enabled(node, port, output=False))
         and (not isinstance(node, VideoGenerationNode)
              or video_input_active(node, port))
+        and (not isinstance(node, Model3DGenerationNode)
+             or port != SEED3D_MESH_PORT or node.config.task_mode == SEED3D_MESH_PORT)
     }
     prompt = getattr(node.config, "local_prompt", None)
     if "prompt" not in connected and prompt is not None:
@@ -285,6 +329,7 @@ def validate_aigc_dag(
     output_connection_counts: dict[tuple[str, str], int] = defaultdict(int)
     edge_connections: set[tuple[str, str, str, str]] = set()
 
+    inactive_seed3d = inactive_seed3d_edge_ids(definition)
     for edge in definition.edges:
         connection = (
             edge.source_node_id,
@@ -365,6 +410,10 @@ def validate_aigc_dag(
                 node_id=target.id,
                 edge_id=edge.id,
             )
+        if target_port.id == SEED3D_MESH_PORT and not isinstance(source, Model3DNode):
+            raise AigcDagValidationError(
+                "invalid_mesh_source", "白模输入需连接 3D 模型节点。", node_id=target.id, edge_id=edge.id,
+            )
         if source_port.system_only and not (
             isinstance(source, JsonParserNode)
             and isinstance(target, TextNode)
@@ -389,6 +438,8 @@ def validate_aigc_dag(
         if connection_count >= max_connections and not (
             isinstance(target, AudioGenerationNode)
             and target_port.id in {"reference_audios", "reference_images"}
+            or (isinstance(target, Model3DGenerationNode)
+                and target_port.id == "reference_images")
         ):
             code = (
                 "input_connection_limit_exceeded"
@@ -422,10 +473,12 @@ def validate_aigc_dag(
                 node_id=source.id,
                 edge_id=edge.id,
             )
-        incoming[target.id].append(source.id)
-        outgoing[source.id].append(target.id)
+        if edge.id not in inactive_seed3d:
+            incoming[target.id].append(source.id)
+            outgoing[source.id].append(target.id)
 
-    # Keep all wires in the physical DAG so a mode toggle cannot activate a cycle.
+    # Keep dormant video wires in the physical DAG. Dormant Seed3D mesh wires
+    # join the DAG only after the task mode activates them.
     semantic_definition = definition.model_copy(
         update={
             "nodes": [
@@ -460,7 +513,7 @@ def validate_aigc_dag(
                 )
             count = int(bool(value.strip())) if handle == "prompt" else len(value)
             if count > _max_input_connections(node, handle) and not isinstance(
-                node, AudioGenerationNode
+                node, (AudioGenerationNode, Model3DGenerationNode)
             ):
                 raise AigcDagValidationError(
                     "input_connection_limit_exceeded",
@@ -493,6 +546,33 @@ def validate_aigc_dag(
         semantic_output_counts,
     )
     if require_complete:
+        for node in semantic_definition.nodes:
+            if isinstance(node, Model3DGenerationNode):
+                try:
+                    seed3d_effective_parameters(node.config.model_dump(mode="json"))
+                except ValueError as exc:
+                    raise AigcDagValidationError(
+                        "model3d_invalid_parameters", str(exc), node_id=node.id,
+                    ) from None
+                if node.config.task_mode == SEED3D_MESH_PORT and not semantic_input_counts[(node.id, SEED3D_MESH_PORT)]:
+                    raise AigcDagValidationError(
+                        "model3d_mesh_required", "请选择白模 GLB 或连接上游 3D 模型。", node_id=node.id,
+                    )
+                validate_model3d_reference_count(
+                    semantic_input_counts[(node.id, "reference_images")],
+                    node_id=node.id,
+                )
+                wires = ordered_model3d_reference_edges(node, semantic_definition.edges)
+                keys = (
+                    [f"edge:{edge.id}" for edge in wires] if wires else
+                    [f"local:{asset_id}" for asset_id in node.config.local_asset_ids.get("reference_images", [])]
+                )
+                try:
+                    resolve_seed3d_roles(keys, node.config.reference_image_roles)
+                except ValueError as exc:
+                    raise AigcDagValidationError(
+                        "model3d_invalid_reference_roles", str(exc), node_id=node.id,
+                    ) from None
         _validate_video_generation_inputs(
             semantic_definition,
             semantic_input_counts,
@@ -1066,7 +1146,7 @@ def _modality_action(
 def _has_local_modality_value(node: AigcGraphNode) -> bool:
     if isinstance(node, TextNode):
         return bool(node.config.text.strip())
-    if isinstance(node, (ImageNode, VideoNode, AudioNode)):
+    if isinstance(node, (ImageNode, VideoNode, AudioNode, Model3DNode)):
         return bool(node.config.asset_id)
     return False
 

@@ -67,6 +67,7 @@ from backend.app.schemas import (
     AssetType,
     AudioInputNode,
     AudioNode,
+    Model3DNode,
     SubtitleNode,
     CanvasLayout,
     CanvasNode,
@@ -1246,6 +1247,7 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
                 status=task.status,
                 progress=task.progress,
                 params_json=task.params,
+                provider_state=task.provider_state,
                 upstream_json=task.upstream,
                 result_json=task.result.model_dump(mode="json"),
                 error_json=task.error.model_dump(mode="json") if task.error else None,
@@ -1280,9 +1282,18 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
         **changes: object,
     ) -> AigcPipelineTaskAttempt:
         with self._session_factory.begin() as session:
-            task = session.get(AigcPipelineTaskORM, task_id)
+            task = session.scalar(
+                select(AigcPipelineTaskORM)
+                .where(AigcPipelineTaskORM.id == task_id)
+                .with_for_update()
+            )
             if task is None:
                 raise NotFoundError(f"AIGC task not found: {task_id}")
+            if "provider_state" in changes:
+                changes["provider_state"] = AigcPipelineTaskAttempt.model_validate({
+                    **self._aigc_task_from_orm(session, task).model_dump(),
+                    "provider_state": changes["provider_state"],
+                }).provider_state
             for key, value in changes.items():
                 if key == "result" and isinstance(value, AigcTaskResult):
                     task.result_json = value.model_dump(mode="json")
@@ -2591,7 +2602,7 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
 
     def delete_tool_asset(self, asset_id: str) -> Asset:
         with self._session_factory.begin() as session:
-            asset = self._require_asset(session, asset_id)
+            asset = self._require_asset(session, asset_id, lock=True)
             if asset.tool_asset_role is None:
                 raise NotFoundError(f"tool asset not found: {asset_id}")
             self._prepare_aigc_asset_delete(session, asset_id)
@@ -2902,6 +2913,29 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
                 self._touch_project(session, asset.project_id)
             session.flush()
             return self._asset_from_orm(asset)
+
+    def commit_model3d_cover(
+        self, asset_id: str, *, content_version: str, render_version: str,
+        object_key: str, size_bytes: int,
+    ) -> tuple[Asset, str | None]:
+        from .model3d_cover import model3d_cover_update
+
+        with self._session_factory.begin() as session:
+            row = self._require_asset(session, asset_id, lock=True)
+            asset = self._asset_from_orm(row)
+            metadata = model3d_cover_update(
+                asset, content_version=content_version, render_version=render_version,
+                object_key=object_key, size_bytes=size_bytes,
+            )
+            if metadata is None:
+                return asset, None
+            previous = asset.metadata.get("model3d_cover_object_key")
+            row.metadata_json = metadata
+            row.updated_at = utc_now()
+            if row.project_id is not None:
+                self._touch_project(session, row.project_id)
+            session.flush()
+            return self._asset_from_orm(row), previous if isinstance(previous, str) else None
 
     def rename_asset(self, asset_id: str, *, name: str) -> Asset:
         with self._session_factory.begin() as session:
@@ -3667,8 +3701,8 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
         return task
 
     @staticmethod
-    def _require_asset(session: Session, asset_id: str) -> AssetORM:
-        asset = session.get(AssetORM, asset_id)
+    def _require_asset(session: Session, asset_id: str, *, lock: bool = False) -> AssetORM:
+        asset = session.get(AssetORM, asset_id, with_for_update=True if lock else None)
         if asset is None:
             raise NotFoundError(f"asset not found: {asset_id}")
         if asset.project_id is not None:
@@ -3868,6 +3902,7 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
             attempt=task.attempt,
             type=task.type,
             params=task.params_json or {},
+            provider_state=task.provider_state,
             upstream=task.upstream_json or [],
             status=task.status,
             progress=task.progress,
@@ -3969,6 +4004,7 @@ class MySQLRepository(SQLSubtitleWorkspaceRepository):
             ImageNode: "image",
             VideoNode: "video",
             AudioNode: "audio",
+            Model3DNode: "model3d",
             SubtitleNode: "subtitle",
         }
         references = [

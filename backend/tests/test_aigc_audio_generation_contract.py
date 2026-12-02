@@ -164,7 +164,7 @@ def test_audio_provenance_and_legacy_roundtrip():
 def test_existing_varchar_columns_do_not_require_enum_migration():
     dialect = mysql.dialect()
     for column, value, previous_length in [
-        (AssetORM.__table__.c.type, "generated_audio", 16),
+        (AssetORM.__table__.c.type, "generated_audio", 32),
         (AigcPipelineTaskORM.__table__.c.type, "audio_generation", 32),
     ]:
         assert column.type.native_enum is False

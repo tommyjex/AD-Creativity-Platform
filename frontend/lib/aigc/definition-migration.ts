@@ -6,6 +6,7 @@ import {
 } from "@/lib/aigc/types";
 import { normalizeAigcImageGenerationDraftConfig } from "@/lib/aigc/image-generation-contract";
 import { normalizeAudioGenerationConfig } from "@/lib/aigc/audio-generation-contract";
+import { normalizeModel3DGenerationConfig } from "@/lib/aigc/model3d-generation-contract";
 import { normalizeModelLocalInputs, normalizeVideoPromptFields } from "@/lib/aigc/model-local-inputs";
 
 const LEGACY_MODALITY_TYPES = new Set([
@@ -17,7 +18,7 @@ const LEGACY_MODALITY_TYPES = new Set([
   "video_output",
   "audio_input"
 ]);
-const V2_MODALITY_TYPES = new Set(["text", "image", "video", "audio", "subtitle"]);
+const V2_MODALITY_TYPES = new Set(["text", "image", "video", "audio", "subtitle", "model3d"]);
 const COORDINATE_TAG_PATTERN = /<\/?\s*(?:point|bbox)\b/i;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/;
 
@@ -298,7 +299,7 @@ function normalizeMediaConfig(
   value: unknown,
   title: string | null | undefined,
   allowStoredTitle = true,
-  generatedModality?: "video" | "audio" | "subtitle"
+  generatedModality?: "video" | "audio" | "subtitle" | "model3d"
 ): Record<string, unknown> {
   const config = record(value, "node config");
   exactKeys(
@@ -332,7 +333,7 @@ function normalizeMediaConfig(
 
 function normalizeGeneratedModelOutput(
   config: Record<string, unknown>,
-  modality: "text" | "image" | "video" | "audio" | "subtitle"
+  modality: "text" | "image" | "video" | "audio" | "subtitle" | "model3d"
 ): Record<string, unknown> {
   const keys = [
     "generated_by_model_node_id",
@@ -438,10 +439,23 @@ function normalizeNode(
     }
   }
 
+  if (type === "model3d_generation") {
+    if (version !== 2) {
+      throw new AigcDefinitionMigrationError("model3d_generation requires schemaVersion 2");
+    }
+    try {
+      migrated.config = normalizeModel3DGenerationConfig(config);
+    } catch (error) {
+      throw new AigcDefinitionMigrationError(
+        error instanceof Error ? error.message : "invalid model3d config"
+      );
+    }
+  }
+
   if (version === 2) {
     if (type === "text") migrated.config = normalizeTextConfig(config, undefined);
     if (type === "image") migrated.config = normalizeImageConfig(config, undefined);
-    if (type === "video" || type === "audio" || type === "subtitle") {
+    if (type === "video" || type === "audio" || type === "subtitle" || type === "model3d") {
       migrated.config = normalizeMediaConfig(
         config,
         undefined,
@@ -596,7 +610,7 @@ export function migrateAigcDefinitionV2(
     normalizedNodes.map((node) => [String(node.id), node])
   );
   const generatedKeys = normalizedNodes.flatMap((node) => {
-    if (!["text", "image", "video", "audio", "subtitle"].includes(String(node.type))) return [];
+    if (!["text", "image", "video", "audio", "subtitle", "model3d"].includes(String(node.type))) return [];
     const config = record(node.config, "node config");
     if (
       typeof config.generated_by_model_node_id !== "string" ||

@@ -15,6 +15,7 @@ from backend.app.schemas import (
 from backend.app.schemas.aigc_definition_migration import (
     migrate_aigc_definition_v2,
 )
+from backend.app.schemas.seed3d import SEED3D_MESH_PORT
 
 
 AigcGraphDefinition: TypeAlias = (
@@ -34,15 +35,29 @@ def video_input_active(node: VideoGenerationNode, handle: str) -> bool:
 
 
 def effective_aigc_edges(definition: AigcGraphDefinition) -> list[AigcEdge]:
-    """Exclude dormant video wires without changing graph order or snapshots."""
+    """Exclude dormant mode wires without changing graph order or snapshots."""
     videos = {
         node.id: node for node in definition.nodes if isinstance(node, VideoGenerationNode)
     }
+    inactive = inactive_seed3d_edge_ids(definition)
     return [
         edge for edge in definition.edges
-        if (target := videos.get(edge.target_node_id)) is None
-        or video_input_active(target, edge.target_handle)
+        if edge.id not in inactive
+        and ((target := videos.get(edge.target_node_id)) is None
+             or video_input_active(target, edge.target_handle))
     ]
+
+
+def inactive_seed3d_edge_ids(definition: AigcGraphDefinition) -> set[str]:
+    inactive = {
+        node.id for node in definition.nodes
+        if node.type == AigcNodeType.MODEL3D_GENERATION
+        and node.config.task_mode != SEED3D_MESH_PORT
+    }
+    return {
+        edge.id for edge in definition.edges
+        if edge.target_handle == SEED3D_MESH_PORT and edge.target_node_id in inactive
+    }
 
 
 class AigcDagValidationError(ValueError):
@@ -74,7 +89,10 @@ def aigc_connected_node_ids(
         )
 
     adjacency = {node_id: set() for node_id in node_ids}
+    inactive = inactive_seed3d_edge_ids(definition)
     for edge in definition.edges:
+        if edge.id in inactive:
+            continue
         adjacency[edge.source_node_id].add(edge.target_node_id)
         adjacency[edge.target_node_id].add(edge.source_node_id)
 

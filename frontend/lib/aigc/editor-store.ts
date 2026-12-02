@@ -16,6 +16,7 @@ import {
   AIGC_DEFAULT_VIDEO_CONFIG
 } from "@/lib/aigc/node-registry";
 import { AIGC_DEFAULT_AUDIO_CONFIG } from "@/lib/aigc/audio-generation-contract";
+import { AIGC_DEFAULT_MODEL3D_CONFIG } from "@/lib/aigc/model3d-generation-contract";
 import {
   AIGC_MAX_BBOX_REFERENCES
 } from "@/lib/aigc/bbox-references";
@@ -561,7 +562,11 @@ export function createAigcEditorStore(
     const currentDefinition = editorDefinition(state.definition);
     const definition = {
       ...currentDefinition,
-      nodes: currentDefinition.nodes.filter((node) => node.id !== nodeId),
+      nodes: currentDefinition.nodes.filter((node) => node.id !== nodeId).map((node) =>
+        node.type === "model3d" && node.config.generated_by_model_node_id === nodeId
+          ? { ...node, config: { ...node.config, generated_by_model_node_id: null,
+            generated_output_handle: null, generated_from_run_id: null } }
+          : node),
       edges: currentDefinition.edges.filter(
         (edge) => edge.sourceNodeId !== nodeId && edge.targetNodeId !== nodeId
       )
@@ -617,7 +622,7 @@ export function createAigcEditorStore(
         generatedTarget.type === "audio" ||
         generatedTarget.type === "video" ||
         generatedTarget.type === "text" ||
-        generatedTarget.type === "subtitle");
+        generatedTarget.type === "subtitle" || generatedTarget.type === "model3d");
     const definition = {
       ...state.definition,
       edges: state.definition.edges.filter((edge) => edge.id !== edgeId),
@@ -638,7 +643,7 @@ export function createAigcEditorStore(
                 }
               : node.id === removedEdge.targetNodeId &&
                   (node.type === "image" || node.type === "video" || node.type === "audio" ||
-                    node.type === "text" || node.type === "subtitle") &&
+                    node.type === "text" || node.type === "subtitle" || node.type === "model3d") &&
                   detachesGeneratedMedia
                 ? {
                     ...node,
@@ -898,7 +903,7 @@ function managedNodeKey(node: AigcV2Node): string | null {
   }
   if (
     (node.type === "image" || node.type === "video" || node.type === "audio" ||
-      node.type === "text" || node.type === "subtitle") &&
+      node.type === "text" || node.type === "subtitle" || node.type === "model3d") &&
     typeof node.config.generated_by_model_node_id === "string" &&
     node.config.generated_output_handle === node.type
   ) {
@@ -928,7 +933,7 @@ function systemEdgeKey(
   }
   if (
     (target.type === "image" || target.type === "video" || target.type === "audio" ||
-      target.type === "text" || target.type === "subtitle") &&
+      target.type === "text" || target.type === "subtitle" || target.type === "model3d") &&
     edge.sourceNodeId === target.config.generated_by_model_node_id &&
     edge.sourceHandle === target.config.generated_output_handle &&
     edge.targetHandle === target.type
@@ -965,7 +970,7 @@ function mergeManagedNode(
   if (
     base &&
     (local.type === "image" || local.type === "video" || local.type === "audio" ||
-      local.type === "text" || local.type === "subtitle") &&
+      local.type === "text" || local.type === "subtitle" || local.type === "model3d") &&
     local.type === base.type &&
     server.type === local.type
   ) {
@@ -1145,7 +1150,7 @@ function createNode(
       }
     };
   }
-  if (nodeType === "video" || nodeType === "audio" || nodeType === "subtitle") {
+  if (nodeType === "video" || nodeType === "audio" || nodeType === "subtitle" || nodeType === "model3d") {
     return {
       ...common,
       type: nodeType,
@@ -1176,6 +1181,9 @@ function createNode(
       type: nodeType,
       config: structuredClone(AIGC_DEFAULT_AUDIO_CONFIG)
     };
+  }
+  if (nodeType === "model3d_generation") {
+    return { ...common, type: nodeType, config: structuredClone(AIGC_DEFAULT_MODEL3D_CONFIG) };
   }
   if (nodeType === "video_enhancement") {
     return {
@@ -1264,7 +1272,8 @@ export function deriveAigcModalityNodeMode(
     node?.type !== "image" &&
     node?.type !== "video" &&
     node?.type !== "audio" &&
-    node?.type !== "subtitle"
+    node?.type !== "subtitle" &&
+    node?.type !== "model3d"
   ) {
     return null;
   }
@@ -1274,9 +1283,28 @@ export function deriveAigcModalityNodeMode(
 }
 
 export function serializeAigcEditorDefinition(
-  definition: AigcPipelineDefinition | AigcPipelineDefinitionV2
+  definition: AigcPipelineDefinition | AigcPipelineDefinitionV2,
+  mode: "pipeline" | "template" = "pipeline"
 ): AigcPipelineDefinitionV2 {
-  return structuredClone(migrateAigcDefinitionV2(definition));
+  const result = structuredClone(migrateAigcDefinitionV2(definition));
+  if (mode === "template") {
+    for (const node of result.nodes) {
+      if (node.type === "model3d") {
+        node.config.asset_id = null;
+        delete node.config.generated_by_model_node_id;
+        delete node.config.generated_output_handle;
+        delete node.config.generated_from_run_id;
+      } else if (node.type === "model3d_generation") {
+        delete node.config.local_asset_ids;
+        if (node.config.reference_image_roles) {
+          node.config.reference_image_roles = Object.fromEntries(Object.entries(node.config.reference_image_roles)
+            .filter(([key]) => key.startsWith("edge:") && result.edges.some((edge) =>
+              key === `edge:${edge.id}` && edge.targetNodeId === node.id && edge.targetHandle === "reference_images")));
+        }
+      }
+    }
+  }
+  return result;
 }
 
 export function readAigcRunDefinitionSnapshot(

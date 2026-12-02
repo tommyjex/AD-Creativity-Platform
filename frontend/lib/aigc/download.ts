@@ -79,6 +79,25 @@ export function getAigcSubtitleDownload(
   return getAigcAssetDownload(asset, title, "字幕结果", () => "srt", false);
 }
 
+export function getAigcModel3DDownload(
+  asset: AigcResultAsset | undefined, title: string,
+  definition?: AigcPipelineDefinition | AigcPipelineDefinitionV2
+): AigcAssetDownload | null {
+  const stored = asset?.metadata?.storage_format;
+  const mime = asset?.mime_type?.split(";", 1)[0].toLowerCase();
+  const formats = ["glb", "fbx", "obj", "3mf", "usd", "usdz", "stl", "zip"];
+  const mimeExtensions: Record<string, string> = {
+    "application/zip": "zip", "application/x-zip-compressed": "zip",
+    "model/gltf-binary": "glb", "application/x-fbx": "fbx",
+    "model/obj": "obj", "model/3mf": "3mf", "model/vnd.usd": "usd",
+    "model/vnd.usdz+zip": "usdz", "model/stl": "stl"
+  };
+  const extension = typeof stored === "string" && formats.includes(stored)
+    ? stored : mime && mimeExtensions[mime] || null;
+  if (!extension) return null;
+  return getAigcAssetDownload(asset, title, "3D 模型", () => extension, true, definition);
+}
+
 function getAigcAssetDownload(
   asset: AigcResultAsset | undefined,
   title: string,
@@ -169,8 +188,9 @@ function currentGeneratedNodeName(
       node.type === "text_to_image" ||
       node.type === "video_generation" ||
       node.type === "audio_generation" ||
+      node.type === "model3d_generation" ||
       (metadataText(asset, "name_scheme") === "aigc_generated_node_v2" &&
-        (node.type === "image" || node.type === "video" || node.type === "audio")) ||
+        (node.type === "image" || node.type === "video" || node.type === "audio" || node.type === "model3d")) ||
       (node.type === "image_to_image" &&
         node.config.operation !== "layer_decomposition")
     )
@@ -203,7 +223,7 @@ function sanitizeBasename(value: string, fallback: string): string {
     ".png",
     ".webp",
     ".mp3",
-    ".wav"
+    ".wav", ".glb", ".fbx", ".obj", ".3mf", ".usd", ".usdz", ".stl", ".zip"
   ]) {
     if (sanitized.toLowerCase().endsWith(extension)) {
       sanitized = sanitized

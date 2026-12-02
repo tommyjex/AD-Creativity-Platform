@@ -115,7 +115,7 @@ export function AigcModelConfigFloating({
 }) {
   const panel = useRef<HTMLElement>(null);
   const videoComposer = modelType === "video_generation";
-  const wideComposer = modelType === "image_to_image" || modelType === "audio_generation" || videoComposer;
+  const wideComposer = modelType === "image_to_image" || modelType === "audio_generation" || modelType === "model3d_generation" || videoComposer;
   const composerWidth = videoComposer ? 900 : wideComposer ? 680 : 440;
   const ownedEvents = useRef(new WeakSet<Event>());
   const nativeSelectOpen = useRef(false);

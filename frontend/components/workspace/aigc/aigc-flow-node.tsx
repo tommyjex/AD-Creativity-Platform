@@ -19,6 +19,7 @@ import Link from "next/link";
 import { memo, useEffect, useRef, useState } from "react";
 import { AigcPreciseEditDialog } from "@/components/workspace/aigc/aigc-precise-edit-dialog";
 import { AigcAudioPlayer } from "@/components/workspace/aigc/aigc-audio-player";
+import { AigcModel3DAssetPreview } from "@/components/workspace/aigc/aigc-model3d-integration";
 import {
   useAigcLayerPreviewRun,
   useAigcRunActions,
@@ -109,6 +110,7 @@ import {
 import { SEEDANCE_CAPABILITIES } from "@/lib/seedance";
 import { getLayerFrame } from "@/lib/layer-editor-geometry";
 import { cn } from "@/lib/utils";
+import { SEED3D_MODE_LABELS, seed3DMeshInputInactive, seed3DTaskMode } from "@/lib/aigc/model3d-generation-contract";
 
 interface AigcFlowNodeData extends Record<string, unknown> {
   node: AigcV2Node;
@@ -418,7 +420,9 @@ function AigcFlowNodeComponent({
             : seedreamNode
               ? seedreamImageInputLimit(seedreamNode, port)
             : port.max_connections;
+        const dormantMesh = seed3DMeshInputInactive(data.node, port.id);
         const inactive =
+          dormantMesh ||
           (data.node.type === "video_generation" &&
             !isVideoPortActive(port, data.node.config.generation_mode)) ||
           Boolean(
@@ -449,7 +453,9 @@ function AigcFlowNodeComponent({
               top: `${((index + 1) / (renderedInputPorts.length + 1)) * 100}%`
             }}
             title={
-              inactive
+              dormantMesh
+                ? "仅在白模贴纹理模式下使用，已有连线会保留"
+                : inactive
                 ? `${port.label}输入与当前模式不兼容，请断开连线`
                 : full
                   ? data.node.type === "image_to_image" &&
@@ -593,6 +599,13 @@ function AigcFlowNodeComponent({
               : null
           }
         />
+      ) : data.node.type === "model3d" ? (
+        <AigcModel3DAssetPreview owner={id} className="h-full min-h-40 w-full"
+          assetId={currentModalityMode === "upstream"
+            ? modalityProjection?.asset?.available ? modalityProjection.asset.asset_id : null
+            : data.node.config.asset_id}
+          contentVersion={typeof modalityProjection?.asset?.metadata?.content_version === "string"
+            ? modalityProjection.asset.metadata.content_version : undefined} />
       ) : modality === "audio" && modalityProjection ? (
         <AigcAudioPlayer
           duration={resultMetadataNumber(displayAsset, "duration_seconds")}
@@ -1698,33 +1711,35 @@ function formatDuration(seconds: number): string {
 
 function modalityNodeType(
   node: AigcV2Node
-): "audio" | "image" | "text" | "video" | "subtitle" | null {
+): "audio" | "image" | "text" | "video" | "subtitle" | "model3d" | null {
   const type = node.type as string;
   return type === "audio" ||
     type === "image" ||
     type === "text" ||
     type === "video" ||
-    type === "subtitle"
+    type === "subtitle" ||
+    type === "model3d"
     ? type
     : null;
 }
 
 function modalityHandle(
-  modality: "audio" | "image" | "text" | "video" | "subtitle"
+  modality: "audio" | "image" | "text" | "video" | "subtitle" | "model3d"
 ): string {
   return modality;
 }
 
 function modalityStateText(
   projection: ReturnType<typeof projectAigcModalityRunResult>,
-  modality: "audio" | "image" | "text" | "video" | "subtitle"
+  modality: "audio" | "image" | "text" | "video" | "subtitle" | "model3d"
 ): string {
   const label = {
     audio: "音频",
     image: "图片",
     text: "文本",
     video: "视频",
-    subtitle: "字幕"
+    subtitle: "字幕",
+    model3d: "3D 模型"
   }[modality];
   if (!projection || ["idle", "ready", "queued", "running"].includes(projection.status)) {
     return `等待上游${label}结果`;
@@ -1782,6 +1797,8 @@ function assetName(value: unknown, fallback: string): string {
 }
 
 function nodeSummary(node: AigcV2Node): string {
+  if (node.type === "model3d_generation") return `Seed3D 3.0 · ${SEED3D_MODE_LABELS[seed3DTaskMode(node.config)]} · ${node.config.file_format.toUpperCase()}`;
+  if (node.type === "model3d") return node.config.asset_id ?? "选择或生成 3D 模型";
   if (node.type === "subtitle") return node.config.asset_id ?? "SRT";
   if (node.type === "text") {
     const config = node.config as {

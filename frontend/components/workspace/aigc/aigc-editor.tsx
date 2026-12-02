@@ -19,6 +19,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   AudioLines,
+  Box,
   Ban,
   CheckCircle2,
   Copy,
@@ -64,6 +65,9 @@ import { SEEDREAM_IMAGE_ASPECT_RATIOS, SEEDREAM_IMAGE_PRESET_SIZES } from "@/lib
 import { AigcMediaAssetDialog } from "@/components/workspace/aigc/aigc-media-asset-dialog";
 import { AigcModelConfigFloating, isModelConfigInteractiveTarget } from "@/components/workspace/aigc/aigc-model-config-floating";
 import { AigcAudioGenerationInputs, AigcAudioGenerationSettings } from "@/components/workspace/aigc/aigc-audio-generation-config";
+import { AigcModel3DGenerationInputs, AigcModel3DGenerationSettings } from "@/components/workspace/aigc/aigc-model3d-generation-config";
+import { AigcModel3DAssetPreview, AigcModel3DInputConfig, AigcModel3DIntegrationProvider } from "@/components/workspace/aigc/aigc-model3d-integration";
+import { isModel3DAsset, isSeed3DMeshEdgeInactive } from "@/lib/aigc/model3d-generation-contract";
 import { AigcModelLocalInputs } from "@/components/workspace/aigc/aigc-model-local-inputs";
 import { AigcSubtitlePreview } from "@/components/workspace/aigc/aigc-subtitle-preview";
 import { AIGC_NODE_DRAG_THRESHOLD } from "@/components/workspace/aigc/aigc-node-gesture";
@@ -146,7 +150,7 @@ import {
   getAigcImageDownload,
   getAigcVideoDownload
 } from "@/lib/aigc/download";
-import { isSelectableMediaAsset } from "@/lib/aigc/media-assets";
+import { AIGC_SELECTABLE_MEDIA_ASSETS_QUERY_KEY, isSelectableMediaAsset } from "@/lib/aigc/media-assets";
 import {
   AIGC_MEDIA_ACCEPT,
   aigcMediaCompatibility,
@@ -390,7 +394,7 @@ function AigcEditorContent({
                   expected_revision: expectedRevision,
                   name: snapshot.name.trim(),
                   description: snapshot.description.trim(),
-                  definition: serializeAigcEditorDefinition(snapshot.definition)
+                  definition: serializeAigcEditorDefinition(snapshot.definition, "template")
                 })
               : await apiClient.updateAigcPipeline(entity.id, {
                   expected_revision: expectedRevision,
@@ -568,6 +572,10 @@ function AigcEditorContent({
           materializingModelNodeIds.has(node.node_id) &&
           (node.status === "succeeded" || node.status === "reused")
       );
+      const hasNewModel3DAsset = detail.nodes.some(
+        (node) => node.status === "succeeded" &&
+          node.result.assets.some((asset) => asset.available && isModel3DAsset(asset))
+      );
       const namedNodes = new Map(
         detail.nodes.flatMap((node) => {
           const generatedName =
@@ -585,7 +593,7 @@ function AigcEditorContent({
         return hasParserMutation ||
           hasModelOutputMutation ||
           namedNodes.size > 0
-          ? [{ runId: detail.run.id, namedNodes }]
+          ? [{ runId: detail.run.id, namedNodes, hasNewModel3DAsset }]
           : [];
       });
     const unseen = completedMutations.filter(
@@ -604,6 +612,9 @@ function AigcEditorContent({
     void queryClient.invalidateQueries({
       queryKey: aigcQueryKeys.pipeline(entity.id)
     });
+    if (unseen.some(({ hasNewModel3DAsset }) => hasNewModel3DAsset)) {
+      void queryClient.invalidateQueries({ queryKey: AIGC_SELECTABLE_MEDIA_ASSETS_QUERY_KEY });
+    }
   }, [
     applyGeneratedNodeNames,
     definition,
@@ -1186,6 +1197,7 @@ function AigcEditorContent({
 
   return (
     <AigcNodeInteractionProvider>
+    <AigcModel3DIntegrationProvider pipelineId={mode === "pipeline" ? entity.id : null} canWrite={canWrite}>
       <main
         className="flex h-[calc(100dvh-4rem)] min-h-0 flex-col overflow-hidden bg-[#101318] text-[#e8eaed] [--accent-foreground:210_17%_92%] [--accent:218_11%_18%] [--background:220_20%_8%] [--border:218_12%_20%] [--card:220_13%_11%] [--foreground:210_17%_92%] [--input:218_12%_24%] [--muted-foreground:218_9%_60%] [--muted:220_11%_16%] [--secondary-foreground:210_17%_88%] [--secondary:218_11%_16%]"
         data-testid="aigc-editor-shell"
@@ -1498,7 +1510,8 @@ function AigcEditorContent({
                 </fieldset> : node.type === "video_generation" ? <fieldset className="min-w-0 disabled:opacity-80" disabled={!canWrite}>
                   <VideoGenerationConfig node={node} layout="footer" />
                 </fieldset> : node.type === "audio_generation" ?
-                  <AigcAudioGenerationSettings node={node} readOnly={!canWrite} /> : null}
+                  <AigcAudioGenerationSettings node={node} readOnly={!canWrite} /> : node.type === "model3d_generation" ?
+                  <AigcModel3DGenerationSettings node={node} readOnly={!canWrite} /> : null}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("result"); }} type="button">查看结果</button>
                   <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { selectNode(node.id); openInspector("run"); }} type="button">查看运行</button>
@@ -1523,15 +1536,15 @@ function AigcEditorContent({
                     {active || pending || (runListUnavailable && !runsQuery.isError) ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                     {executionLabel}
                   </Button> : null}
-                {node.type === "audio_generation" && canWrite && active && detail ? <Button
+                {(node.type === "audio_generation" || node.type === "model3d_generation") && canWrite && active && detail ? <Button
                   className="w-full" variant="outline" size="sm" disabled={cancelRun.isPending}
                   onClick={() => void cancelActiveRun(detail.run.id)}>取消运行</Button> : null}
-                {node.type === "audio_generation" && detail?.nodes.find((item) => item.node_id === node.id)?.error?.message ?
+                {(node.type === "audio_generation" || node.type === "model3d_generation") && detail?.nodes.find((item) => item.node_id === node.id)?.error?.message ?
                   <p role="alert" className="text-xs text-destructive">{detail.nodes.find((item) => item.node_id === node.id)?.error?.message}</p> : null}
-                {node.type === "audio_generation" && active ? <p className="text-xs text-muted-foreground">
+                {(node.type === "audio_generation" || node.type === "model3d_generation") && active ? <p className="text-xs text-muted-foreground">
                   取消仅停止本地采纳结果，供应商可能继续生成和计费。
                 </p> : null}
-                {node.type === "audio_generation" && detail?.nodes.find((item) => item.node_id === node.id) ? <p role="status" className="text-xs text-muted-foreground">
+                {(node.type === "audio_generation" || node.type === "model3d_generation") && detail?.nodes.find((item) => item.node_id === node.id) ? <p role="status" className="text-xs text-muted-foreground">
                   {nodeStatusLabel(detail.nodes.find((item) => item.node_id === node.id)!.status)}
                 </p> : null}
               </div>}
@@ -1541,6 +1554,8 @@ function AigcEditorContent({
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
               </div> : node.type === "audio_generation" ?
                 <AigcAudioGenerationInputs node={node} readOnly={!canWrite} mode={mode} runDetail={detail} />
+              : node.type === "model3d_generation" ?
+                <AigcModel3DGenerationInputs node={node} readOnly={!canWrite} mode={mode} runDetail={detail} runForNode={runProjection.displayRunForNode} />
               : node.type === "video_generation" ?
                 <AigcModelLocalInputs key={node.id} node={node} readOnly={!canWrite} mode={mode} runDetail={detail} compact />
               : <div className="space-y-4">
@@ -1709,6 +1724,7 @@ function AigcEditorContent({
       </Dialog>
       </main>
       <AigcPromptEditorDialogHost />
+    </AigcModel3DIntegrationProvider>
     </AigcNodeInteractionProvider>
   );
 }
@@ -1769,7 +1785,7 @@ function NodePalette({
                 onClick={() => onAdd(item.type)}
                 type="button"
               >
-                {item.type.includes("image") ? (
+                {item.type.includes("model3d") ? <Box className="h-4 w-4 text-cyan-500" /> : item.type.includes("image") ? (
                   <ImageIcon className="h-4 w-4 text-info" />
                 ) : item.type.includes("video") ? (
                   <Video
@@ -2025,6 +2041,7 @@ export function NodeConfig({
   node: AigcV2Node;
   runDetail: AigcPipelineRunDetail | undefined;
 }) {
+  const canWrite = useCanWrite();
   const update = useAigcEditorStore((state) => state.updateNodeConfig);
   const definition = useAigcEditorStore((state) => state.definition);
   const registration = AIGC_NODE_REGISTRY_BY_TYPE.get(node.type);
@@ -2097,6 +2114,10 @@ export function NodeConfig({
   }
   if (node.type === "audio_generation") {
     return <AigcAudioGenerationSettings node={node} />;
+  }
+  if (node.type === "model3d_generation") {
+    return <div className="space-y-3"><AigcModel3DGenerationInputs node={node} readOnly={!canWrite} mode={mode} runDetail={runDetail} />
+      <AigcModel3DGenerationSettings node={node} readOnly={!canWrite} /></div>;
   }
   if (node.type === "video_enhancement") {
     return <VideoEnhancementConfig displayName={displayName} node={node} />;
@@ -2888,7 +2909,7 @@ function VideoFaceBlurNodeConfig({
 
 type ModalityNode = Extract<
   AigcV2Node,
-  { type: "audio" | "image" | "text" | "video" | "subtitle" }
+  { type: "audio" | "image" | "text" | "video" | "subtitle" | "model3d" }
 >;
 
 function ModalityNodeConfig({
@@ -2994,6 +3015,8 @@ function ModalityNodeConfig({
           />
         ) : node.type === "text" ? (
           <AigcPromptEditor node={node} runDetail={runDetail} />
+        ) : node.type === "model3d" ? (
+          <AigcModel3DInputConfig node={node} mode={mode} />
         ) : node.type === "subtitle" ? (
           node.config.asset_id ? <AigcSubtitlePreview
             asset={{ asset_id: node.config.asset_id, available: true,
@@ -3060,6 +3083,10 @@ function ModalityProjectionPreview({
   }
   if (node.type === "subtitle") {
     return <AigcSubtitlePreview asset={projection.asset} title={displayName} />;
+  }
+  if (node.type === "model3d") {
+    return <AigcModel3DAssetPreview assetId={projection.asset.asset_id} owner={node.id}
+      contentVersion={typeof projection.asset.metadata?.content_version === "string" ? projection.asset.metadata.content_version : undefined} />;
   }
   if (node.type === "text") return <ModalityStatus copy="上游文本结果不可用" />;
   return (
@@ -3433,7 +3460,7 @@ function ResultPanel({
     immediateProjection &&
     immediateNode &&
     (immediateNode.type === "image" || immediateNode.type === "video" ||
-      immediateNode.type === "text" || immediateNode.type === "subtitle") &&
+      immediateNode.type === "text" || immediateNode.type === "subtitle" || immediateNode.type === "model3d") &&
     !runDetail.nodes.some((item) => item.node_id === immediateNode.id)
   ) {
     const displayName =
@@ -3459,6 +3486,10 @@ function ResultPanel({
               <p className="whitespace-pre-wrap break-words text-xs">{immediateProjection.text ?? "当前运行暂无文本结果"}</p>
             ) : immediateNode.type === "subtitle" && immediateProjection.asset ? (
               <AigcSubtitlePreview asset={immediateProjection.asset} title={displayName} />
+            ) : immediateNode.type === "model3d" && immediateProjection.asset?.available ? (
+              <AigcModel3DAssetPreview assetId={immediateProjection.asset.asset_id} owner={immediateNode.id}
+                contentVersion={typeof immediateProjection.asset.metadata?.content_version === "string"
+                  ? immediateProjection.asset.metadata.content_version : undefined} />
             ) : (immediateNode.type === "image" || immediateNode.type === "video") && immediateProjection.asset ? <ModalityAsset
               asset={immediateProjection.asset}
               definition={definition}
@@ -3760,6 +3791,10 @@ function ResultAsset({
   const resultTitle = title ||
     AIGC_NODE_REGISTRY_BY_TYPE.get(sourceNode?.type ?? "")?.label ||
     "字幕结果";
+  if (isModel3DAsset(asset) || sourceNode?.type === "model3d_generation" || sourceNode?.type === "model3d") {
+    return <AigcModel3DAssetPreview assetId={asset.available ? asset.asset_id : null} owner={nodeId}
+      contentVersion={typeof asset.metadata?.content_version === "string" ? asset.metadata.content_version : undefined} />;
+  }
   if (
     modalityProjection?.modality === "subtitle" ||
     asset.mime_type === "application/x-subrip" ||
@@ -3775,6 +3810,7 @@ function ResultAsset({
   if (
     modalityProjection &&
     modalityProjection.modality !== "text" &&
+    modalityProjection.modality !== "model3d" &&
     asset.available
   ) {
     return (
@@ -4470,7 +4506,8 @@ function asModalityNode(node: AigcV2Node): ModalityNode | null {
     node.type === "image" ||
     node.type === "text" ||
     node.type === "video" ||
-    node.type === "subtitle"
+    node.type === "subtitle" ||
+    node.type === "model3d"
     ? node
     : null;
 }
@@ -4490,6 +4527,7 @@ export function toFlowEdge(
   nodes: readonly AigcV2Node[] = [],
   edges: readonly AigcEdge[] = [edge]
 ): Edge {
+  const dormant = isSeed3DMeshEdgeInactive(edge, nodes);
   const incompatible =
     isVideoEdgeIncompatible(edge, nodes) ||
     isSeedreamImageEdgeIncompatible(edge, nodes, edges);
@@ -4503,10 +4541,11 @@ export function toFlowEdge(
   return {
     id: edge.id,
     animated: incompatible,
-    label: incompatible ? "与当前模式不兼容" : undefined,
+    label: dormant ? "切回白模贴纹理后恢复" : incompatible ? "与当前模式不兼容" : undefined,
     source: edge.sourceNodeId,
     sourceHandle: edge.sourceHandle,
     style: {
+      ...(dormant ? { opacity: 0.45, strokeDasharray: "4 4" } : {}),
       stroke: incompatible ? "hsl(var(--destructive))" : edgeColor,
       strokeWidth: 2
     },

@@ -17,6 +17,8 @@ import {
   SEEDANCE_MODELS
 } from "@/lib/seedance";
 import { AIGC_DEFAULT_VIDEO_ENHANCEMENT_CONFIG } from "@/lib/aigc/video-enhancement";
+import { SEED3D_MODEL, SEED3D_MAX_REFERENCE_IMAGES } from "@/lib/aigc/model3d-generation-contract";
+export { AIGC_DEFAULT_MODEL3D_CONFIG } from "@/lib/aigc/model3d-generation-contract";
 export { AIGC_DEFAULT_AUDIO_CONFIG } from "@/lib/aigc/audio-generation-contract";
 import { AIGC_DEFAULT_VIDEO_FACE_BLUR_CONFIG } from "@/lib/aigc/video-face-blur";
 import { AIGC_DEFAULT_MULTI_TRACK_EDIT_CONFIG } from "@/lib/aigc/multitrack";
@@ -43,6 +45,7 @@ export { AIGC_DEFAULT_VIDEO_FACE_BLUR_CONFIG };
 export { AIGC_DEFAULT_MULTI_TRACK_EDIT_CONFIG };
 
 export const AIGC_EXECUTION_NODE_TYPES = [
+  "model3d_generation",
   "llm",
   "text_to_image",
   "image_to_image",
@@ -86,6 +89,17 @@ function port(
 }
 
 const AIGC_MODEL_CONTROL_NODE_REGISTRY = [
+  {
+    type: "model3d_generation",
+    label: "3D 模型生成",
+    category: "model",
+    executable: true,
+    inputs: [port("reference_images", "参考图片", "image_asset", {
+      multiple: true, maxConnections: SEED3D_MAX_REFERENCE_IMAGES
+    }), port("mesh_to_texture", "白模 GLB", "model3d_asset", { required: false })],
+    outputs: [port("model3d", "3D 模型", "model3d_asset")],
+    models: [SEED3D_MODEL]
+  },
   {
     type: "llm",
     label: "LLM",
@@ -347,6 +361,15 @@ const AIGC_V2_MODALITY_NODE_REGISTRY = [
     executable: false,
     inputs: [port("subtitle", "字幕", "subtitle_asset", { required: false })],
     outputs: [port("subtitle", "字幕", "subtitle_asset")],
+    models: []
+  },
+  {
+    type: "model3d",
+    label: "3D 模型",
+    category: "modality",
+    executable: false,
+    inputs: [port("model3d", "3D 模型", "model3d_asset", { required: false })],
+    outputs: [port("model3d", "3D 模型", "model3d_asset")],
     models: []
   }
 ] as const satisfies readonly AigcV2NodeRegistryItem[];

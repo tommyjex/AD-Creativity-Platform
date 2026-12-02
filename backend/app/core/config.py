@@ -157,6 +157,12 @@ class Settings(BaseModel):
     ark_timeout_seconds: int = Field(default=60, gt=0)
     ark_image_timeout_seconds: int = Field(default=600, gt=0)
     ark_video_timeout_seconds: int = Field(default=1800, gt=0)
+    ark_seed3d_timeout_seconds: int = Field(default=3600, gt=0)
+    ark_seed3d_poll_interval_seconds: int = Field(default=5, gt=0)
+    aigc_seed3d_concurrency: int = Field(default=1, gt=0)
+    model3d_max_file_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
+    model3d_max_expanded_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
+    model3d_max_entries: int = Field(default=2048, gt=0)
     ark_video_poll_interval_seconds: int = Field(default=3, gt=0)
     volc_audio_api_key: SecretStr | None = Field(default=None, repr=False)
     volc_audio_timeout_seconds: int = Field(default=300, gt=0)
@@ -402,6 +408,24 @@ class Settings(BaseModel):
                 cls.model_fields["ark_timeout_seconds"].default,
             ),
             ark_image_timeout_seconds=ark_image_timeout_seconds,
+            ark_seed3d_timeout_seconds=_parse_positive_int_env(
+                "ARK_SEED3D_TIMEOUT_SECONDS", 3600,
+            ),
+            ark_seed3d_poll_interval_seconds=_parse_positive_int_env(
+                "ARK_SEED3D_POLL_INTERVAL_SECONDS", 5,
+            ),
+            aigc_seed3d_concurrency=_parse_positive_int_env(
+                "AIGC_SEED3D_CONCURRENCY", 1,
+            ),
+            model3d_max_file_bytes=_parse_positive_int_env(
+                "MODEL3D_MAX_FILE_BYTES", 512 * 1024 * 1024,
+            ),
+            model3d_max_expanded_bytes=_parse_positive_int_env(
+                "MODEL3D_MAX_EXPANDED_BYTES", 2 * 1024 * 1024 * 1024,
+            ),
+            model3d_max_entries=_parse_positive_int_env(
+                "MODEL3D_MAX_ENTRIES", 2048,
+            ),
             ark_video_timeout_seconds=_parse_positive_int_env(
                 "ARK_VIDEO_TIMEOUT_SECONDS",
                 cls.model_fields["ark_video_timeout_seconds"].default,

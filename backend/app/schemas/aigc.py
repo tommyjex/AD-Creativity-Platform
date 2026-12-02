@@ -45,6 +45,18 @@ from .seedance import (
     validate_seedance_duration,
     validate_seedance_resolution,
 )
+from .seed3d import (
+    SEED3D_DEFAULT_CONFIG,
+    SEED3D_MAX_REFERENCE_IMAGES,
+    SEED3D_MODEL,
+    Seed3DFileFormat,
+    Seed3DModel,
+    Seed3DGeometryQuality,
+    Seed3DGeometryDetail,
+    Seed3DReferenceRole,
+    Seed3DTaskMode,
+    Seed3DTextureResolution,
+)
 
 AIGC_DEFINITION_SCHEMA_VERSION = 2
 AIGC_LEGACY_DEFINITION_SCHEMA_VERSION = 1
@@ -122,6 +134,8 @@ class AigcNodeType(str, Enum):
     VIDEO = "video"
     AUDIO = "audio"
     SUBTITLE = "subtitle"
+    MODEL3D = "model3d"
+    MODEL3D_GENERATION = "model3d_generation"
     TEXT_INPUT = "text_input"
     IMAGE_INPUT = "image_input"
     VIDEO_INPUT = "video_input"
@@ -157,6 +171,7 @@ AIGC_MODEL_OUTPUT_MATERIALIZATION: dict[
 
 AIGC_MODEL_PRIMARY_OUTPUTS: dict[AigcNodeType, tuple[AigcNodeType, str]] = {
     **AIGC_MODEL_OUTPUT_MATERIALIZATION,
+    AigcNodeType.MODEL3D_GENERATION: (AigcNodeType.MODEL3D, "model3d"),
     AigcNodeType.LLM: (AigcNodeType.TEXT, "text"),
     AigcNodeType.VIDEO_SUBTITLE_EXTRACTION: (AigcNodeType.SUBTITLE, "subtitle"),
 }
@@ -168,6 +183,7 @@ class AigcPortType(str, Enum):
     VIDEO_ASSET = "video_asset"
     AUDIO_ASSET = "audio_asset"
     SUBTITLE_ASSET = "subtitle_asset"
+    MODEL3D_ASSET = "model3d_asset"
     LAYER_SET = "layer_set"
     IMAGE_LAYER = "image_layer"
     EDITED_LAYER = "edited_layer"
@@ -210,6 +226,7 @@ class AigcTaskStatus(str, Enum):
 
 
 class AigcTaskType(str, Enum):
+    MODEL3D_GENERATION = "model3d_generation"
     LLM = "llm"
     TEXT_TO_IMAGE = "text_to_image"
     IMAGE_TO_IMAGE = "image_to_image"
@@ -1140,6 +1157,12 @@ class SubtitleConfig(VideoConfig):
     )
 
 
+class Model3DConfig(VideoConfig):
+    generated_output_handle: Literal["model3d"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+
 class ModelLocalAssetConfig(SchemaModel):
     # A valid wire takes precedence per port; retain local values for disconnect.
     local_asset_ids: dict[str, list[str]] = Field(
@@ -1170,7 +1193,7 @@ class ModelLocalAssetConfig(SchemaModel):
         return normalized
 
     @classmethod
-    def local_asset_ports(cls) -> dict[str, int]:
+    def local_asset_ports(cls) -> dict[str, int | float]:
         return {"video": 1}
 
 
@@ -1179,6 +1202,59 @@ class ModelLocalPromptConfig(ModelLocalAssetConfig):
         default=None,
         exclude_if=lambda value: value is None,
     )
+
+
+class Model3DModeSettings(SchemaModel):
+    geometry_quality: Seed3DGeometryQuality = SEED3D_DEFAULT_CONFIG["geometry_quality"]
+    texture_resolution: Seed3DTextureResolution = SEED3D_DEFAULT_CONFIG["texture_resolution"]
+    file_format: Seed3DFileFormat = SEED3D_DEFAULT_CONFIG["file_format"]
+    geometry_detail: Seed3DGeometryDetail | None = Field(default=None, exclude_if=lambda value: value is None)
+    face: int | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+    preserve_uv: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
+
+
+class Model3DGenerationConfig(ModelLocalAssetConfig, Model3DModeSettings):
+    model: Seed3DModel = SEED3D_MODEL
+    task_mode: Seed3DTaskMode | None = Field(default=None, exclude_if=lambda value: value is None)
+    mode_settings: dict[Seed3DTaskMode, Model3DModeSettings] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+    # Local list order is persisted in local_asset_ids; wires use stable edge IDs.
+    reference_image_order: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    reference_image_roles: dict[str, Seed3DReferenceRole] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_mode_format(self):
+        if self.file_format == "stl" and self.task_mode != "image_to_mesh":
+            raise ValueError("STL is only available for image-to-white-mesh generation.")
+        return self
+
+    @field_validator("reference_image_roles")
+    @classmethod
+    def validate_role_keys(cls, value):
+        if any(not re.fullmatch(r"(local|edge):[^\s]{1,120}", key) for key in value):
+            raise ValueError("reference roles must use local:<asset_id> or edge:<edge_id>")
+        return value
+
+    @classmethod
+    def local_asset_ports(cls) -> dict[str, int | float]:
+        # Drafts may be empty, unavailable or above the runtime limit.
+        return {"reference_images": math.inf, "mesh_to_texture": 1}
+
+    @field_validator("reference_image_order", mode="before")
+    @classmethod
+    def validate_reference_image_order(cls, value: object) -> object:
+        if not isinstance(value, list) or any(
+            not isinstance(item, str) or not item.strip() or len(item.strip()) > 120
+            for item in value
+        ):
+            raise ValueError("invalid reference image order")
+        result = [item.strip() for item in value]
+        if len(set(result)) != len(result):
+            raise ValueError("reference image order must be unique")
+        return result
 
 
 class LlmConfig(ModelLocalPromptConfig):
@@ -2235,6 +2311,16 @@ class SubtitleNode(AigcNodeBase):
     config: SubtitleConfig = Field(default_factory=SubtitleConfig)
 
 
+class Model3DNode(AigcNodeBase):
+    type: Literal[AigcNodeType.MODEL3D]
+    config: Model3DConfig = Field(default_factory=Model3DConfig)
+
+
+class Model3DGenerationNode(AigcNodeBase):
+    type: Literal[AigcNodeType.MODEL3D_GENERATION]
+    config: Model3DGenerationConfig = Field(default_factory=Model3DGenerationConfig)
+
+
 class LlmNode(AigcNodeBase):
     type: Literal[AigcNodeType.LLM]
     config: LlmConfig = Field(default_factory=LlmConfig)
@@ -2335,6 +2421,8 @@ AigcNode: TypeAlias = Annotated[
 
 AigcV2Node: TypeAlias = Annotated[
     TextNode
+    | Model3DNode
+    | Model3DGenerationNode
     | ImageNode
     | VideoNode
     | AudioNode
@@ -2427,7 +2515,7 @@ class AigcPipelineDefinitionV2(SchemaModel):
         generated_media = [
             node
             for node in self.nodes
-            if isinstance(node, (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode))
+            if isinstance(node, (TextNode, ImageNode, VideoNode, AudioNode, SubtitleNode, Model3DNode))
             and node.config.generated_by_model_node_id is not None
             and node.config.generated_output_handle is not None
         ]
@@ -2519,6 +2607,14 @@ def _port(
 
 
 AIGC_V2_MODALITY_NODE_REGISTRY: tuple[AigcNodeRegistryItem, ...] = (
+    AigcNodeRegistryItem(
+        type=AigcNodeType.MODEL3D,
+        label="3D 模型",
+        category=AigcNodeCategory.MODALITY,
+        executable=False,
+        inputs=[_port("model3d", "3D 模型", AigcPortType.MODEL3D_ASSET, required=False)],
+        outputs=[_port("model3d", "3D 模型", AigcPortType.MODEL3D_ASSET)],
+    ),
     AigcNodeRegistryItem(
         type=AigcNodeType.TEXT,
         label="文本节点",
@@ -2909,6 +3005,18 @@ JSON_PARSER_NODE_REGISTRY_ITEM = AigcNodeRegistryItem(
 
 AIGC_V2_NODE_REGISTRY: tuple[AigcNodeRegistryItem, ...] = (
     *AIGC_V2_MODALITY_NODE_REGISTRY,
+    AigcNodeRegistryItem(
+        type=AigcNodeType.MODEL3D_GENERATION,
+        label="3D 模型生成",
+        category=AigcNodeCategory.MODEL,
+        executable=True,
+        inputs=[_port(
+            "reference_images", "参考图片", AigcPortType.IMAGE_ASSET,
+            multiple=True, max_connections=SEED3D_MAX_REFERENCE_IMAGES,
+        ), _port("mesh_to_texture", "白模 GLB", AigcPortType.MODEL3D_ASSET, required=False)],
+        outputs=[_port("model3d", "3D 模型", AigcPortType.MODEL3D_ASSET)],
+        models=[SEED3D_MODEL],
+    ),
     *(
         item
         for item in AIGC_NODE_REGISTRY
@@ -3210,6 +3318,23 @@ class AigcPipelineTaskSnapshot(SchemaModel):
         return deepcopy(value)
 
 
+class AigcTaskProviderState(SchemaModel):
+    """Safe internal execution state, never a raw provider response."""
+
+    provider_task_id: str | None = Field(default=None, min_length=1, max_length=255)
+    submission_status: Literal["submitting", "submitted", "unknown", "rejected"]
+    last_observed_status: str | None = Field(default=None, min_length=1, max_length=80)
+    request_id: str | None = Field(default=None, max_length=255)
+    provider_error_code: str | None = Field(default=None, max_length=255)
+
+    @field_validator("provider_task_id", "last_observed_status", "request_id", "provider_error_code")
+    @classmethod
+    def validate_safe_token(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]+", value):
+            raise ValueError("provider state must contain safe identifiers only")
+        return value
+
+
 class AigcPipelineTaskAttempt(AigcPipelineTaskSnapshot):
     task_id: str = Field(default_factory=lambda: str(uuid4()))
     pipeline_id: str = Field(..., min_length=1)
@@ -3217,6 +3342,7 @@ class AigcPipelineTaskAttempt(AigcPipelineTaskSnapshot):
     node_id: str = Field(..., min_length=1, max_length=120)
     attempt: int = Field(default=1, ge=1)
     type: AigcTaskType
+    provider_state: dict[str, JsonValue] | None = None
     status: AigcTaskStatus = AigcTaskStatus.QUEUED
     progress: int = Field(default=0, ge=0, le=100)
     result: AigcTaskResult = Field(default_factory=AigcTaskResult)
@@ -3225,6 +3351,13 @@ class AigcPipelineTaskAttempt(AigcPipelineTaskSnapshot):
     created_at: datetime = Field(default_factory=utc_now)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @field_validator("provider_state", mode="before")
+    @classmethod
+    def validate_provider_state(cls, value: object) -> object:
+        if value is None:
+            return None
+        return AigcTaskProviderState.model_validate(value).model_dump(mode="json")
 
 
 class AigcPipelineRunNode(SchemaModel):

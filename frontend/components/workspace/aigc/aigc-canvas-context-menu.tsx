@@ -2,6 +2,7 @@
 
 import {
   AudioLines,
+  Box,
   ImageIcon,
   Pencil,
   Search,
@@ -198,6 +199,7 @@ export function AigcNodeContextMenu({
 }
 
 function NodeTypeIcon({ item }: { item: AigcV2NodeRegistryItem }) {
+  if (item.type.includes("model3d")) return <Box className="h-4 w-4 text-cyan-500" />;
   const className =
     item.category === ("control" satisfies AigcNodeCategory)
       ? "h-4 w-4 text-amber-400"

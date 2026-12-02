@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
 
 from backend.app.api.dependencies import (
     get_aigc_pipeline_runtime,
@@ -18,6 +19,7 @@ from backend.app.api.dependencies import (
     get_repository,
     get_video_normalizer_service,
     require_business_access,
+    require_creator,
 )
 from backend.app.core.config import ConfigurationError
 from backend.app.core.logging import log_event
@@ -66,7 +68,16 @@ from backend.app.services.assets import (
     PromptOptimizationContextError,
     PromptOptimizationRevisionConflictError,
     StoredAssetInput,
+    authorized_model3d_assets,
+    model3d_preview_item,
+    MODEL3D_RENDER_VERSION,
 )
+from backend.app.schemas.model3d_preview import (
+    Model3DPreviewItem,
+    Model3DPreviewRequest,
+    Model3DPreviewResponse,
+)
+from backend.app.services.model3d_assets import Model3DAssetError, drain_model3d_worker
 from backend.app.services.generation import ModelArkGenerationService
 from backend.app.services.media_inspector import MediaInspector
 from backend.app.services.modelark import (
@@ -84,6 +95,59 @@ router = APIRouter(
     dependencies=[Depends(require_business_access)],
 )
 logger = logging.getLogger(__name__)
+
+
+@router.post("/pipelines/{pipeline_id}/model3d-previews", response_model=Model3DPreviewResponse)
+def get_model3d_previews(
+    pipeline_id: str,
+    payload: Model3DPreviewRequest,
+    repository: Repository = Depends(get_repository),
+) -> Model3DPreviewResponse:
+    try:
+        assets = authorized_model3d_assets(repository, pipeline_id, payload.asset_ids)
+    except NotFoundError:
+        raise HTTPException(404, "Pipeline or referenced 3D asset not found") from None
+    return Model3DPreviewResponse(items=[model3d_preview_item(asset) for asset in assets])
+
+
+@router.put(
+    "/pipelines/{pipeline_id}/assets/{asset_id}/model3d-cover",
+    response_model=Model3DPreviewItem,
+    dependencies=[Depends(require_creator)],
+)
+async def put_model3d_cover(
+    pipeline_id: str,
+    asset_id: str,
+    request: Request,
+    content_version: str = Query(min_length=1, max_length=128),
+    render_version: str | None = Query(default=None, max_length=128),
+    repository: Repository = Depends(get_repository),
+    asset_storage: AssetStorageService = Depends(get_asset_storage_service),
+) -> Model3DPreviewItem:
+    try:
+        authorized_model3d_assets(repository, pipeline_id, [asset_id])
+        if render_version is not None and render_version != MODEL3D_RENDER_VERSION:
+            raise HTTPException(409, "Model cover render version does not match")
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "image/webp":
+            raise HTTPException(415, "Cover requires image/webp")
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > 1024 * 1024:
+                raise HTTPException(413, "Cover exceeds 1 MiB")
+            content.extend(chunk)
+        upload = asyncio.create_task(asyncio.to_thread(
+            asset_storage.store_model3d_cover, repository, asset_id,
+            content_version=content_version, content=bytes(content),
+        ))
+        asset = await drain_model3d_worker(upload)
+        return model3d_preview_item(asset)
+    except NotFoundError:
+        raise HTTPException(404, "Pipeline or referenced 3D asset not found") from None
+    except Model3DAssetError as exc:
+        code = 409 if exc.code == "content_version_mismatch" else (
+            502 if exc.code in {"storage_unavailable", "cover_persist_failed"} else 422
+        )
+        raise HTTPException(code, {"code": exc.code, "message": str(exc)}) from None
 
 
 @router.get("/node-registry", response_model=AigcNodeRegistryResponse)

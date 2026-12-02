@@ -27,13 +27,15 @@ FIXTURE_PATH = (
 GOLDEN_CASES = json.loads(FIXTURE_PATH.read_text())["cases"]
 
 
-def test_v2_registry_defines_five_non_executable_modality_nodes() -> None:
+def test_v2_registry_defines_six_non_executable_modality_nodes() -> None:
     assert [item.type.value for item in AIGC_V2_NODE_REGISTRY] == [
+        "model3d",
         "text",
         "image",
         "video",
         "audio",
         "subtitle",
+        "model3d_generation",
         "llm",
         "text_to_image",
         "image_to_image",
@@ -54,6 +56,7 @@ def test_v2_registry_defines_five_non_executable_modality_nodes() -> None:
     ]
 
     assert [item.type for item in modality_items] == [
+        AigcNodeType.MODEL3D,
         AigcNodeType.TEXT,
         AigcNodeType.IMAGE,
         AigcNodeType.VIDEO,

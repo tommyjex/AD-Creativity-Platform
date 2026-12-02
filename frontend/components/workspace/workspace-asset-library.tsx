@@ -78,6 +78,9 @@ import type {
   WorkspaceAssetSource
 } from "@/lib/workspace-asset-source";
 import { useCanWrite } from "@/lib/auth/auth-provider";
+import { isModel3DAsset } from "@/lib/aigc/model3d-generation-contract";
+import { model3DLibrarySource } from "@/lib/aigc/model3d-assets";
+import { AigcModel3DPreview } from "@/components/workspace/aigc/aigc-model3d-preview";
 
 const PAGE_SIZE = 30;
 const ASSET_CARD_CLASS_NAME =
@@ -1252,7 +1255,7 @@ function ToolAssetCard({
   return (
     <article className={ASSET_CARD_CLASS_NAME}>
       <div className="relative aspect-[16/10] overflow-hidden border-b border-border bg-secondary/50">
-        {isAudio ? (
+        {isModel3DAsset(asset) ? <AigcModel3DPreview source={model3DLibrarySource(asset)} visible autoThumbnail={false} /> : isAudio ? (
           <button
             aria-label={`播放${description}预览`}
             className="flex h-full w-full flex-col items-center justify-center gap-3 text-primary outline-none transition hover:bg-primary/[0.06] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45"
@@ -1810,6 +1813,7 @@ function getToolAssetRoleLabel(
 }
 
 function getAigcAssetTypeLabel(asset: Asset): string {
+  if (isModel3DAsset(asset)) return `3D 模型 · ${String(asset.metadata.model_format ?? "").toUpperCase()}`;
   if (asset.metadata.operation === "video_last_frame") return "视频尾帧";
   if (asset.mime_type?.startsWith("image/")) return "图片";
   if (asset.mime_type?.startsWith("video/")) return "视频";

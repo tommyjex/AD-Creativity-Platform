@@ -96,6 +96,7 @@ export const ASSET_TYPES = [
   "uploaded_video",
   "uploaded_audio",
   "generated_audio",
+  "generated_model3d",
   "generated_image",
   "storyboard_video",
   "final_video",
@@ -115,6 +116,24 @@ export const ASSET_CATEGORIES = ["character", "scene", "reference"] as const;
 export type AssetCategory = (typeof ASSET_CATEGORIES)[number];
 
 export const REFERENCE_ASSET_KINDS = ["image", "video", "audio"] as const;
+
+export interface Model3DPreviewItem {
+  asset_id: string;
+  model_format: import("@/lib/aigc/model3d-generation-contract").Model3DAssetFormat;
+  storage_format: import("@/lib/aigc/model3d-generation-contract").Model3DAssetFormat | "zip";
+  mime_type: string;
+  size_bytes: number;
+  content_version: string;
+  texture_resolution: "4K" | "8K" | null;
+  texture?: boolean | null;
+  task_mode?: import("@/lib/aigc/model3d-generation-contract").Seed3DTaskMode | null;
+  preview_available: boolean;
+  preview_unavailable_reason: string | null;
+  cover_url: string | null;
+  glb_url: string | null;
+  download_url: string | null;
+  archive_url: string | null;
+}
 
 export type ReferenceAssetKind = (typeof REFERENCE_ASSET_KINDS)[number];
 

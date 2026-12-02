@@ -55,6 +55,7 @@ export function getAssetTypeLabel(type: AssetType): string {
       subtitle: "字幕文件",
       uploaded_audio: "上传音频",
       generated_audio: "生成音频",
+    generated_model3d: "3D 模型",
       uploaded_video: "上传视频",
       uploaded_image: "上传图片"
     } satisfies Record<AssetType, string>

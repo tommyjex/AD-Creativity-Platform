@@ -1,4 +1,7 @@
 import type { Asset, ReferenceAssetKind } from "@/lib/api-types";
+import { isModel3DAsset } from "@/lib/aigc/model3d-generation-contract";
+
+export const AIGC_SELECTABLE_MEDIA_ASSETS_QUERY_KEY = ["aigc", "selectable-media-assets"] as const;
 
 const MEDIA_ASSET_TYPES: Record<
   ReferenceAssetKind,
@@ -18,6 +21,7 @@ export function isSelectableMediaAsset(
   kind: ReferenceAssetKind
 ): boolean {
   if (
+    isModel3DAsset(asset) ||
     asset.status !== "succeeded" ||
     asset.asset_role === "internal_base" ||
     asset.asset_role === "internal_layer"
